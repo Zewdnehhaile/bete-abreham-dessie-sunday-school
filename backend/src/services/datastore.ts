@@ -1,0 +1,587 @@
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { Firestore, getFirestore } from 'firebase-admin/firestore';
+import {
+  AdminUser,
+  AlumniMemory,
+  AttendanceRecord,
+  BroadcastLog,
+  DepartmentCode,
+  LessonItem,
+  PublicSiteConfig,
+  StudentRecord,
+  SupportTicket,
+} from '../types.js';
+import { DEFAULT_PUBLIC_SITE_CONFIG } from '../config/defaults.js';
+
+export interface StoredAdminUser extends AdminUser {
+  passwordHash?: string;
+}
+
+export interface BotWizardSession {
+  chatId: string;
+  lang: 'am' | 'en';
+  flow: 'idle' | 'register' | 'edit' | 'support' | 'status_verify' | 'card_verify';
+  step: number;
+  data: Record<string, unknown>;
+  editStudentId?: string;
+  editField?: string;
+  updatedAt: string;
+}
+
+export interface PortalVerificationCode {
+  code: string;
+  telegramId: string;
+  telegramUsername?: string;
+  expiresAt: number;
+}
+
+let firestoreDb: Firestore | null = null;
+let firestoreAttempted = false;
+let firestoreMode: 'firestore' | 'memory' = 'memory';
+
+// In-memory store used strictly when FIREBASE_SERVICE_ACCOUNT is not configured in preview.
+// Zero mock student arrays are ever seeded; deleted records stay permanently deleted.
+const memoryStore = {
+  publicConfig: new Map<string, Record<string, unknown>>(),
+  alumniMemories: new Map<string, AlumniMemory>(),
+  students: new Map<string, StudentRecord>(),
+  attendance: new Map<string, AttendanceRecord>(),
+  lessons: new Map<string, LessonItem>(),
+  supportTickets: new Map<string, SupportTicket>(),
+  adminUsers: new Map<string, StoredAdminUser>(),
+  broadcasts: new Map<string, BroadcastLog>(),
+  botSessions: new Map<string, BotWizardSession>(),
+  portalCodes: new Map<string, PortalVerificationCode>(),
+};
+
+function initFirestoreIfConfigured(): Firestore | null {
+  if (firestoreAttempted) return firestoreDb;
+  firestoreAttempted = true;
+
+  const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
+  if (!rawSa) {
+    firestoreMode = 'memory';
+    console.warn(
+      '[datastore] FIREBASE_SERVICE_ACCOUNT is not set. Running with isolated runtime store (no mock students). Set FIREBASE_SERVICE_ACCOUNT in backend/.env or AI Studio Secrets for Firestore persistence.'
+    );
+    return null;
+  }
+
+  try {
+    let parsed: Record<string, unknown>;
+    if (rawSa.startsWith('{')) {
+      parsed = JSON.parse(rawSa);
+    } else {
+      const decoded = Buffer.from(rawSa, 'base64').toString('utf8');
+      parsed = JSON.parse(decoded);
+    }
+
+    if (getApps().length === 0) {
+      initializeApp({
+        credential: cert(parsed as Parameters<typeof cert>[0]),
+        projectId: (parsed.project_id as string) || 'bete-abreham-dessie',
+      });
+    }
+    firestoreDb = getFirestore();
+    firestoreMode = 'firestore';
+    console.log('[datastore] Connected to Firebase Firestore project:', parsed.project_id || 'bete-abreham-dessie');
+    return firestoreDb;
+  } catch (err) {
+    console.error('[datastore] Failed to initialize Firebase Admin SDK:', (err as Error).message);
+    firestoreMode = 'memory';
+    return null;
+  }
+}
+
+export function getDatastoreMode(): 'firestore' | 'memory' {
+  initFirestoreIfConfigured();
+  return firestoreMode;
+}
+
+export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('public_config').doc('site_settings').get();
+    if (!snap.exists) {
+      await db.collection('public_config').doc('site_settings').set({
+        ...DEFAULT_PUBLIC_SITE_CONFIG,
+        updatedAt: new Date().toISOString(),
+      });
+      return DEFAULT_PUBLIC_SITE_CONFIG;
+    }
+    return { ...DEFAULT_PUBLIC_SITE_CONFIG, ...(snap.data() as Partial<PublicSiteConfig>) };
+  }
+
+  const existing = memoryStore.publicConfig.get('site_settings') as PublicSiteConfig | undefined;
+  if (!existing) {
+    memoryStore.publicConfig.set('site_settings', DEFAULT_PUBLIC_SITE_CONFIG as unknown as Record<string, unknown>);
+    return DEFAULT_PUBLIC_SITE_CONFIG;
+  }
+  return existing;
+}
+
+export async function savePublicSiteConfig(config: PublicSiteConfig): Promise<PublicSiteConfig> {
+  const payload: PublicSiteConfig = {
+    ...config,
+    updatedAt: new Date().toISOString(),
+  };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('public_config').doc('site_settings').set(payload, { merge: false });
+    return payload;
+  }
+  memoryStore.publicConfig.set('site_settings', payload as unknown as Record<string, unknown>);
+  return payload;
+}
+
+// ---------- Alumni Memory Wall ----------
+export async function listAlumniMemories(onlyApproved: boolean): Promise<AlumniMemory[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    let queryRef: FirebaseFirestore.Query = db.collection('alumni_memories');
+    if (onlyApproved) {
+      queryRef = queryRef.where('status', '==', 'approved');
+    }
+    const snap = await queryRef.get();
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AlumniMemory, 'id'>) }));
+    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  const all = Array.from(memoryStore.alumniMemories.values());
+  const filtered = onlyApproved ? all.filter((m) => m.status === 'approved') : all;
+  return filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createAlumniMemory(input: Omit<AlumniMemory, 'id' | 'status' | 'createdAt'>): Promise<AlumniMemory> {
+  const id = `alm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: AlumniMemory = {
+    ...input,
+    id,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('alumni_memories').doc(id).set(record);
+    return record;
+  }
+  memoryStore.alumniMemories.set(id, record);
+  return record;
+}
+
+export async function updateAlumniMemoryStatus(
+  id: string,
+  status: 'approved' | 'rejected' | 'pending',
+  reviewedBy: string
+): Promise<AlumniMemory | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('alumni_memories').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    const patch = { status, reviewedBy, reviewedAt: new Date().toISOString() };
+    await ref.update(patch);
+    return { ...(snap.data() as AlumniMemory), ...patch, id };
+  }
+  const existing = memoryStore.alumniMemories.get(id);
+  if (!existing) return null;
+  const updated: AlumniMemory = {
+    ...existing,
+    status,
+    reviewedBy,
+    reviewedAt: new Date().toISOString(),
+  };
+  memoryStore.alumniMemories.set(id, updated);
+  return updated;
+}
+
+export async function deleteAlumniMemory(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('alumni_memories').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    return true;
+  }
+  return memoryStore.alumniMemories.delete(id);
+}
+
+// ---------- Students ----------
+export async function listStudents(): Promise<StudentRecord[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('students').get();
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }));
+    return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  return Array.from(memoryStore.students.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function getStudentById(id: string): Promise<StudentRecord | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('students').doc(id).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...(snap.data() as Omit<StudentRecord, 'id'>) };
+  }
+  return memoryStore.students.get(id) || null;
+}
+
+export async function findStudentByIdNumber(idNumber: string): Promise<StudentRecord | null> {
+  const normalized = idNumber.trim().toUpperCase();
+  const all = await listStudents();
+  return all.find((s) => s.idNumber.toUpperCase() === normalized) || null;
+}
+
+export async function findStudentsByTelegramId(telegramId: string): Promise<StudentRecord[]> {
+  const tid = String(telegramId).trim();
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const [directSnap, parentSnap] = await Promise.all([
+      db.collection('students').where('telegramId', '==', tid).get(),
+      db.collection('students').where('parentTelegramId', '==', tid).get(),
+    ]);
+    const map = new Map<string, StudentRecord>();
+    for (const d of [...directSnap.docs, ...parentSnap.docs]) {
+      map.set(d.id, { id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) });
+    }
+    return Array.from(map.values());
+  }
+  return Array.from(memoryStore.students.values()).filter(
+    (s) => s.telegramId === tid || s.parentTelegramId === tid
+  );
+}
+
+export async function findStudentByVerifiedPhone(phone: string): Promise<StudentRecord[]> {
+  const digits = phone.replace(/\D/g, '').slice(-9);
+  if (digits.length < 9) return [];
+  const all = await listStudents();
+  return all.filter((s) => s.phone.replace(/\D/g, '').slice(-9) === digits);
+}
+
+export async function generateNextIdNumber(department: DepartmentCode): Promise<string> {
+  const students = await listStudents();
+  const prefix = `BAB-${department}-`;
+  let maxNum = 0;
+  for (const s of students) {
+    if (s.idNumber?.startsWith(prefix)) {
+      const n = Number.parseInt(s.idNumber.slice(prefix.length), 10);
+      if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+export async function createStudent(
+  input: Omit<StudentRecord, 'id' | 'idNumber' | 'createdAt' | 'updatedAt'> & { idNumber?: string }
+): Promise<StudentRecord> {
+  const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const idNumber = input.idNumber || (await generateNextIdNumber(input.department));
+  const now = new Date().toISOString();
+  const record: StudentRecord = {
+    ...input,
+    id,
+    idNumber,
+    editStatus: input.editStatus || 'none',
+    createdAt: now,
+    updatedAt: now,
+  };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('students').doc(id).set(record);
+    return record;
+  }
+  memoryStore.students.set(id, record);
+  return record;
+}
+
+export async function updateStudent(id: string, patch: Partial<StudentRecord>): Promise<StudentRecord | null> {
+  const db = initFirestoreIfConfigured();
+  const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+  if (db) {
+    const ref = db.collection('students').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    await ref.update(nextPatch);
+    const updatedSnap = await ref.get();
+    return { id: updatedSnap.id, ...(updatedSnap.data() as Omit<StudentRecord, 'id'>) };
+  }
+  const existing = memoryStore.students.get(id);
+  if (!existing) return null;
+  const updated: StudentRecord = { ...existing, ...nextPatch, id };
+  memoryStore.students.set(id, updated);
+  return updated;
+}
+
+export async function deleteStudent(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('students').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    return true;
+  }
+  return memoryStore.students.delete(id);
+}
+
+// ---------- Attendance ----------
+export async function listAttendance(filters?: { date?: string; studentId?: string }): Promise<AttendanceRecord[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    let q: FirebaseFirestore.Query = db.collection('attendance');
+    if (filters?.date) q = q.where('date', '==', filters.date);
+    if (filters?.studentId) q = q.where('studentId', '==', filters.studentId);
+    const snap = await q.get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  let rows = Array.from(memoryStore.attendance.values());
+  if (filters?.date) rows = rows.filter((r) => r.date === filters.date);
+  if (filters?.studentId) rows = rows.filter((r) => r.studentId === filters.studentId);
+  return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function recordAttendance(input: Omit<AttendanceRecord, 'id' | 'createdAt'>): Promise<AttendanceRecord> {
+  const existing = await listAttendance({ date: input.date, studentId: input.studentId });
+  const duplicate = existing.find((r) => r.sessionLabel === input.sessionLabel);
+  if (duplicate) return duplicate;
+
+  const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: AttendanceRecord = {
+    ...input,
+    id,
+    createdAt: new Date().toISOString(),
+  };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('attendance').doc(id).set(record);
+    return record;
+  }
+  memoryStore.attendance.set(id, record);
+  return record;
+}
+
+// ---------- Lessons ----------
+export async function listLessons(department?: DepartmentCode): Promise<LessonItem[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    let q: FirebaseFirestore.Query = db.collection('lessons');
+    if (department) q = q.where('department', '==', department);
+    const snap = await q.get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LessonItem, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  let rows = Array.from(memoryStore.lessons.values());
+  if (department) rows = rows.filter((l) => l.department === department);
+  return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createLesson(input: Omit<LessonItem, 'id' | 'createdAt'>): Promise<LessonItem> {
+  const id = `les_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: LessonItem = { ...input, id, createdAt: new Date().toISOString() };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('lessons').doc(id).set(record);
+    return record;
+  }
+  memoryStore.lessons.set(id, record);
+  return record;
+}
+
+export async function deleteLesson(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('lessons').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    return true;
+  }
+  return memoryStore.lessons.delete(id);
+}
+
+// ---------- Support Tickets ----------
+export async function listSupportTickets(): Promise<SupportTicket[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('support_tickets').get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicket, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  return Array.from(memoryStore.supportTickets.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createSupportTicket(
+  input: Omit<SupportTicket, 'id' | 'status' | 'createdAt' | 'updatedAt'>
+): Promise<SupportTicket> {
+  const id = `tkt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const now = new Date().toISOString();
+  const record: SupportTicket = {
+    ...input,
+    id,
+    status: 'open',
+    createdAt: now,
+    updatedAt: now,
+  };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('support_tickets').doc(id).set(record);
+    return record;
+  }
+  memoryStore.supportTickets.set(id, record);
+  return record;
+}
+
+export async function updateSupportTicket(id: string, patch: Partial<SupportTicket>): Promise<SupportTicket | null> {
+  const db = initFirestoreIfConfigured();
+  const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+  if (db) {
+    const ref = db.collection('support_tickets').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    await ref.update(nextPatch);
+    const updated = await ref.get();
+    return { id: updated.id, ...(updated.data() as Omit<SupportTicket, 'id'>) };
+  }
+  const existing = memoryStore.supportTickets.get(id);
+  if (!existing) return null;
+  const updated = { ...existing, ...nextPatch, id };
+  memoryStore.supportTickets.set(id, updated);
+  return updated;
+}
+
+// ---------- Admin Users (Zewdneh sole super_admin) ----------
+export async function listAdminUsers(): Promise<StoredAdminUser[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('admin_users').get();
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoredAdminUser, 'id'>) }));
+  }
+  return Array.from(memoryStore.adminUsers.values());
+}
+
+export async function findAdminByUsername(username: string): Promise<StoredAdminUser | null> {
+  const target = username.trim().toLowerCase();
+  const all = await listAdminUsers();
+  return all.find((u) => u.username.trim().toLowerCase() === target) || null;
+}
+
+export async function findAdminByTelegramId(telegramId: string): Promise<StoredAdminUser | null> {
+  const tid = String(telegramId).trim();
+  const all = await listAdminUsers();
+  return all.find((u) => u.active && u.telegramId && u.telegramId.trim() === tid) || null;
+}
+
+export async function getAdminById(id: string): Promise<StoredAdminUser | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('admin_users').doc(id).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...(snap.data() as Omit<StoredAdminUser, 'id'>) };
+  }
+  return memoryStore.adminUsers.get(id) || null;
+}
+
+export async function saveAdminUser(user: StoredAdminUser): Promise<StoredAdminUser> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('admin_users').doc(user.id).set(user, { merge: false });
+    return user;
+  }
+  memoryStore.adminUsers.set(user.id, user);
+  return user;
+}
+
+export async function deleteAdminUser(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('admin_users').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    return true;
+  }
+  return memoryStore.adminUsers.delete(id);
+}
+
+// ---------- Broadcast Logs ----------
+export async function listBroadcasts(): Promise<BroadcastLog[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('broadcasts').get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BroadcastLog, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  return Array.from(memoryStore.broadcasts.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createBroadcastLog(input: Omit<BroadcastLog, 'id' | 'createdAt'>): Promise<BroadcastLog> {
+  const id = `brd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: BroadcastLog = { ...input, id, createdAt: new Date().toISOString() };
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('broadcasts').doc(id).set(record);
+    return record;
+  }
+  memoryStore.broadcasts.set(id, record);
+  return record;
+}
+
+// ---------- Telegram Bot Wizard Sessions ----------
+export async function getBotSession(chatId: string): Promise<BotWizardSession | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('bot_sessions').doc(chatId).get();
+    if (!snap.exists) return null;
+    return snap.data() as BotWizardSession;
+  }
+  return memoryStore.botSessions.get(chatId) || null;
+}
+
+export async function saveBotSession(session: BotWizardSession): Promise<void> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('bot_sessions').doc(session.chatId).set(session);
+    return;
+  }
+  memoryStore.botSessions.set(session.chatId, session);
+}
+
+export async function deleteBotSession(chatId: string): Promise<void> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('bot_sessions').doc(chatId).delete();
+    return;
+  }
+  memoryStore.botSessions.delete(chatId);
+}
+
+// ---------- Parent Portal One-Time Verification Codes ----------
+export async function savePortalCode(entry: PortalVerificationCode): Promise<void> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('portal_codes').doc(entry.code).set(entry);
+    return;
+  }
+  memoryStore.portalCodes.set(entry.code, entry);
+}
+
+export async function consumePortalCode(code: string): Promise<PortalVerificationCode | null> {
+  const normalized = code.trim();
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('portal_codes').doc(normalized);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    const entry = snap.data() as PortalVerificationCode;
+    await ref.delete();
+    if (entry.expiresAt < Date.now()) return null;
+    return entry;
+  }
+  const entry = memoryStore.portalCodes.get(normalized);
+  memoryStore.portalCodes.delete(normalized);
+  if (!entry || entry.expiresAt < Date.now()) return null;
+  return entry;
+}

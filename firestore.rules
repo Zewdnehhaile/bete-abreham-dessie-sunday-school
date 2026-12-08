@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public site configuration: Jubilee countdown, timeline, schedule, contact info, department schedules
+    match /public_config/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Alumni Memory Wall: public read ONLY when approved by an Admin
+    match /alumni_memories/{memoryId} {
+      allow read: if resource.data.status == 'approved';
+      allow write: if false;
+    }
+
+    // All sensitive Sunday School collections are strictly locked from direct client access
+    // and managed exclusively through authenticated backend Admin/Parent proxy endpoints.
+    match /students/{studentId} {
+      allow read, write: if false;
+    }
+
+    match /attendance/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /lessons/{lessonId} {
+      allow read, write: if false;
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read, write: if false;
+    }
+
+    match /admin_users/{adminId} {
+      allow read, write: if false;
+    }
+
+    match /broadcasts/{broadcastId} {
+      allow read, write: if false;
+    }
+
+    match /bot_sessions/{chatId} {
+      allow read, write: if false;
+    }
+
+    match /portal_codes/{codeId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

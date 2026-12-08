@@ -1,0 +1,6 @@
+{
+  "name": "Bete Abreham Sunday School — Dessie 50th Jubilee",
+  "description": "Official bilingual (Amharic & English) portal, 50th Golden Jubilee archive, Alumni Memory Wall, and Sunday School management suite for Dessie Debre Betel Holy Trinity & St. Gabriel Cathedral Bete Abreham Sunday School.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

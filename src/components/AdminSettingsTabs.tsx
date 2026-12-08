@@ -1,0 +1,547 @@
+import React, { useState } from 'react';
+import { Check, Download, Plus, Trash2, X, ZoomIn } from 'lucide-react';
+import {
+  AdminRole,
+  AdminUser,
+  AlumniMemory,
+  DepartmentCode,
+  DEPARTMENTS,
+  Language,
+  PublicSiteConfig,
+} from '../../shared/types';
+import { apiFetch, buildApiUrl, getAuthToken } from '../lib/api';
+import { pickText } from '../lib/i18n';
+
+interface AdminSettingsTabsProps {
+  lang: Language;
+  config: PublicSiteConfig;
+  alumni: AlumniMemory[];
+  adminUsers: AdminUser[];
+  onRefreshAll: () => Promise<void>;
+  onStatusMessage: (msg: string) => void;
+}
+
+export function AdminSettingsTabs({
+  lang,
+  config,
+  alumni,
+  adminUsers,
+  onRefreshAll,
+  onStatusMessage,
+}: AdminSettingsTabsProps) {
+  const [draft, setDraft] = useState<PublicSiteConfig>(config);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [inspectedAlumni, setInspectedAlumni] = useState<AlumniMemory | null>(null);
+
+  // New Admin/Teacher form
+  const [newUsername, setNewUsername] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newRole, setNewRole] = useState<AdminRole>('teacher');
+  const [newDepts, setNewDepts] = useState<DepartmentCode[]>(['EDU']);
+  const [newTelegramId, setNewTelegramId] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [creatingUser, setCreatingUser] = useState(false);
+
+  const toggleDeptSelection = (code: DepartmentCode) => {
+    setNewDepts((prev) =>
+      prev.includes(code) ? prev.filter((d) => d !== code) : [...prev, code]
+    );
+  };
+
+  const handleSaveSiteConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      await apiFetch('/api/admin/site-config', {
+        method: 'PUT',
+        body: JSON.stringify(draft),
+      });
+      await onRefreshAll();
+      onStatusMessage(
+        pickText(lang, 'የድረ-ገጽ እና የኢዮቤልዩ ቅንብሮች ተቀምጠዋል።', 'Website & 50th Jubilee settings saved.')
+      );
+    } catch (err) {
+      onStatusMessage((err as Error).message);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleModerateAlumni = async (id: string, status: 'approved' | 'rejected') => {
+    await apiFetch(`/api/admin/alumni/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    await onRefreshAll();
+  };
+
+  const handleDeleteAlumni = async (id: string) => {
+    await apiFetch(`/api/admin/alumni/${id}`, { method: 'DELETE' });
+    await onRefreshAll();
+  };
+
+  const handleExportAlumniCsv = async () => {
+    const token = getAuthToken();
+    const res = await fetch(buildApiUrl('/api/admin/alumni/export.csv'), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'bete-abreham-50th-alumni.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingUser(true);
+    try {
+      await apiFetch('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: newUsername,
+          fullName: newFullName,
+          role: newRole,
+          departments: newRole === 'admin' ? DEPARTMENTS.map((d) => d.code) : newDepts,
+          telegramId: newTelegramId,
+          password: newPassword,
+        }),
+      });
+      setNewUsername('');
+      setNewFullName('');
+      setNewTelegramId('');
+      setNewPassword('');
+      await onRefreshAll();
+      onStatusMessage(pickText(lang, 'አዲስ የአስተዳዳሪ/መምህር መለያ ተፈጥሯል።', 'Staff account created.'));
+    } catch (err) {
+      onStatusMessage((err as Error).message);
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleToggleUserActive = async (u: AdminUser) => {
+    await apiFetch(`/api/admin/users/${u.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ active: !u.active }),
+    });
+    await onRefreshAll();
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    await apiFetch(`/api/admin/users/${id}`, { method: 'DELETE' });
+    await onRefreshAll();
+  };
+
+  return (
+    <div className="space-y-10">
+      {/* 1. Website, Jubilee & Contact Settings */}
+      <form
+        onSubmit={handleSaveSiteConfig}
+        className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD2BA] pb-4">
+          <div>
+            <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
+              {pickText(lang, 'የ50ኛ ዓመት ኢዮቤልዩ እና የድረ-ገጽ ቅንብሮች', '50th Jubilee, Contact & Website Settings')}
+            </h3>
+            <p className="text-xs text-[#6D4422]">
+              {pickText(lang, 'ለዘውድነህ (Super Admin) ብቻ የተፈቀደ', 'Super Admin (Zewdneh) Master Configuration')}
+            </p>
+          </div>
+          <button
+            type="submit"
+            disabled={savingConfig}
+            className="px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {savingConfig
+              ? pickText(lang, 'በማስቀመጥ ላይ...', 'Saving...')
+              : pickText(lang, 'ለውጦችን አስቀምጥ', 'Save Website Settings')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'የኢዮቤልዩ ቆጠራ ቀን (ISO)', 'Jubilee Countdown Target Date (ISO)')}
+            </label>
+            <input
+              type="text"
+              value={draft.jubileeTargetIso}
+              onChange={(e) => setDraft({ ...draft, jubileeTargetIso: e.target.value })}
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'የጽ/ቤት ስልክ ቁጥር (አማራጭ)', 'Editable Cathedral Contact Phone')}
+            </label>
+            <input
+              type="text"
+              value={draft.contactPhone}
+              onChange={(e) => setDraft({ ...draft, contactPhone: e.target.value })}
+              placeholder="+251..."
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'የቆጠራ ርዕስ (አማርኛ)', 'Countdown Headline (Amharic)')}
+            </label>
+            <input
+              type="text"
+              value={draft.countdownHeadlineAm}
+              onChange={(e) => setDraft({ ...draft, countdownHeadlineAm: e.target.value })}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'የቆጠራ ርዕስ (English)', 'Countdown Headline (English)')}
+            </label>
+            <input
+              type="text"
+              value={draft.countdownHeadlineEn}
+              onChange={(e) => setDraft({ ...draft, countdownHeadlineEn: e.target.value })}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'አድራሻ / ምልክት (አማርኛ)', 'Street Landmark (Amharic)')}
+            </label>
+            <input
+              type="text"
+              value={draft.streetLandmarkAm}
+              onChange={(e) => setDraft({ ...draft, streetLandmarkAm: e.target.value })}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              {pickText(lang, 'ጎግል ካርታ ሊንክ (Google Maps URL)', 'Google Maps Link')}
+            </label>
+            <input
+              type="url"
+              value={draft.googleMapsUrl}
+              onChange={(e) => setDraft({ ...draft, googleMapsUrl: e.target.value })}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+        </div>
+
+        {/* Editable 7 Department Schedules */}
+        <div className="space-y-3 pt-2 border-t border-[#DFD2BA]">
+          <h4 className="text-xs font-semibold text-[#5C1616]">
+            {pickText(lang, 'የ7ቱ ክፍሎች ሳምንታዊ መርሐ ግብር', '7 Department Weekly Schedules')}
+          </h4>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {draft.departmentSchedules.map((sched, i) => (
+              <div key={sched.code} className="p-3 rounded-lg border border-[#DFD2BA] bg-[#F4ECE0] space-y-2">
+                <div className="text-xs font-mono-tabular font-semibold text-[#5C1616]">{sched.code}</div>
+                <input
+                  type="text"
+                  value={sched.scheduleAm}
+                  onChange={(e) => {
+                    const next = [...draft.departmentSchedules];
+                    next[i] = { ...next[i], scheduleAm: e.target.value };
+                    setDraft({ ...draft, departmentSchedules: next });
+                  }}
+                  placeholder="Schedule (Amharic)"
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-[#DFD2BA] bg-white"
+                />
+                <input
+                  type="text"
+                  value={sched.scheduleEn}
+                  onChange={(e) => {
+                    const next = [...draft.departmentSchedules];
+                    next[i] = { ...next[i], scheduleEn: e.target.value };
+                    setDraft({ ...draft, departmentSchedules: next });
+                  }}
+                  placeholder="Schedule (English)"
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-[#DFD2BA] bg-white"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </form>
+
+      {/* 2. Alumni Memory Wall Moderation & CSV Export */}
+      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD2BA] pb-4">
+          <div>
+            <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
+              {pickText(lang, 'የቀድሞ ተማሪዎች ማስታወሻ ግድግዳ ቁጥጥር', 'Alumni Memory Wall Moderation')}
+            </h3>
+            <p className="text-xs text-[#6D4422]">
+              {pickText(
+                lang,
+                'ያልጸደቁ ማስታወሻዎች በይፋዊው ድረ-ገጽ ላይ አይታዩም',
+                'Only approved memories appear on the public Memory Wall'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportAlumniCsv}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#5C1616] border border-[#C5933A] rounded-lg hover:bg-[#F2EADB] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{pickText(lang, 'CSV አውርድ', 'Export Alumni CSV')}</span>
+          </button>
+        </div>
+
+        {alumni.length === 0 ? (
+          <p className="text-xs text-[#6D4422] py-6 text-center">
+            {pickText(lang, 'እስካሁን የቀድሞ ተማሪዎች ማስታወሻ አልገባም።', 'No alumni submissions yet.')}
+          </p>
+        ) : (
+          <div className="divide-y divide-[#DFD2BA]">
+            {alumni.map((m) => (
+              <div key={m.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  {m.photoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectedAlumni(m)}
+                      className="group relative w-16 h-16 rounded-lg overflow-hidden border border-[#C5933A] bg-[#EFE6D5] shrink-0 cursor-zoom-in"
+                      aria-label={`Inspect photo from ${m.fullName}`}
+                    >
+                      <img
+                        src={m.photoDataUrl}
+                        alt={m.fullName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover object-top"
+                      />
+                      <span className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                        <ZoomIn className="w-4 h-4 text-white" />
+                      </span>
+                    </button>
+                  )}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#6D4422]">
+                      <span className="font-semibold text-[#3D2314]">{m.fullName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">{m.era}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">{m.department}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-[#5C1616] uppercase">{m.status}</span>
+                      {m.attendingJubilee && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>RSVP Yes</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#6D4422]">{m.memoryText}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {m.status !== 'approved' && (
+                    <button
+                      type="button"
+                      onClick={() => handleModerateAlumni(m.id, 'approved')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{pickText(lang, 'አጽድቅ', 'Approve')}</span>
+                    </button>
+                  )}
+                  {m.status !== 'rejected' && (
+                    <button
+                      type="button"
+                      onClick={() => handleModerateAlumni(m.id, 'rejected')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#5C1616] border border-[#DFD2BA] hover:bg-[#F2EADB] rounded-md cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>{pickText(lang, 'አግድ', 'Reject')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAlumni(m.id)}
+                    className="p-1.5 text-[#6D4422] hover:text-[#5C1616] rounded-md cursor-pointer"
+                    aria-label="Delete alumni memory"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 3. Admin & Teacher Account Management (Zewdneh Only) */}
+      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-6">
+        <div className="border-b border-[#DFD2BA] pb-3">
+          <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
+            {pickText(lang, 'የአስተዳዳሪዎች እና መምህራን አስተዳደር', 'Admin & Teacher Account Management')}
+          </h3>
+          <p className="text-xs text-[#6D4422]">
+            {pickText(
+              lang,
+              'ዘውድነህ ብቸኛው Master Super Admin ነው፤ ሌሎች Admin እና Teacher መለያዎችን እዚህ ይፍጠሩ።',
+              'Zewdneh is the sole super_admin. Create, scope, and manage admin & teacher accounts here.'
+            )}
+          </p>
+        </div>
+
+        <form onSubmit={handleCreateStaff} className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl bg-[#F4ECE0] border border-[#DFD2BA]">
+          <input
+            type="text"
+            required
+            value={newUsername}
+            onChange={(e) => setNewUsername(e.target.value)}
+            placeholder={pickText(lang, 'መግቢያ ስም (username)', 'Username')}
+            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <input
+            type="text"
+            required
+            value={newFullName}
+            onChange={(e) => setNewFullName(e.target.value)}
+            placeholder={pickText(lang, 'ሙሉ ስም', 'Full Name')}
+            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <select
+            value={newRole}
+            onChange={(e) => setNewRole(e.target.value as AdminRole)}
+            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+          >
+            <option value="teacher">Teacher (Department-Scoped)</option>
+            <option value="admin">Admin (Full Sunday School)</option>
+          </select>
+          <input
+            type="text"
+            value={newTelegramId}
+            onChange={(e) => setNewTelegramId(e.target.value)}
+            placeholder="Telegram User ID (optional, for bot admin recognition)"
+            className="px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <input
+            type="password"
+            required
+            minLength={8}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder={pickText(lang, 'የይለፍ ቃል (ቢያንስ 8 ፊደል)', 'Password (min 8 chars)')}
+            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <button
+            type="submit"
+            disabled={creatingUser}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{pickText(lang, 'መለያ ፍጠር', 'Create Staff Account')}</span>
+          </button>
+
+          {newRole === 'teacher' && (
+            <div className="md:col-span-3 flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs font-medium text-[#3D2314]">
+                {pickText(lang, 'የመምህር ክፍሎች፦', 'Teacher Department Scope:')}
+              </span>
+              {DEPARTMENTS.map((d) => (
+                <button
+                  key={d.code}
+                  type="button"
+                  onClick={() => toggleDeptSelection(d.code)}
+                  className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer ${
+                    newDepts.includes(d.code)
+                      ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                      : 'bg-white text-[#6D4422] border-[#DFD2BA]'
+                  }`}
+                >
+                  {d.code}
+                </button>
+              ))}
+            </div>
+          )}
+        </form>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#DFD2BA] text-[#6D4422]">
+                <th className="py-2 pr-3">Username</th>
+                <th className="py-2 pr-3">Full Name</th>
+                <th className="py-2 pr-3">Role</th>
+                <th className="py-2 pr-3">Departments</th>
+                <th className="py-2 pr-3">Telegram ID</th>
+                <th className="py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#DFD2BA]">
+              {adminUsers.map((u) => (
+                <tr key={u.id}>
+                  <td className="py-2.5 pr-3 font-mono-tabular font-semibold">{u.username}</td>
+                  <td className="py-2.5 pr-3">{u.fullName}</td>
+                  <td className="py-2.5 pr-3 font-semibold text-[#5C1616]">{u.role}</td>
+                  <td className="py-2.5 pr-3 font-mono-tabular">{u.departments.join(', ')}</td>
+                  <td className="py-2.5 pr-3 font-mono-tabular">{u.telegramId || '—'}</td>
+                  <td className="py-2.5 text-right space-x-2">
+                    {u.role !== 'super_admin' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUserActive(u)}
+                          className="px-2 py-1 text-xs border border-[#DFD2BA] rounded hover:bg-[#F2EADB] cursor-pointer"
+                        >
+                          {u.active ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteUser(u.id)}
+                          className="px-2 py-1 text-xs text-[#5C1616] border border-[#5C1616]/30 rounded hover:bg-[#5C1616]/10 cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {inspectedAlumni && inspectedAlumni.photoDataUrl && (
+        <div
+          onClick={() => setInspectedAlumni(null)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-2xl border border-[#C5933A] bg-[#FAF6EE] overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[#DFD2BA] bg-[#F4ECE0]">
+              <div className="text-sm font-bold text-[#3D2314]">
+                {inspectedAlumni.fullName} · {inspectedAlumni.era}
+              </div>
+              <button type="button" onClick={() => setInspectedAlumni(null)} className="cursor-pointer">
+                <X className="w-4 h-4 text-[#5C1616]" />
+              </button>
+            </div>
+            <div className="p-4 bg-[#2B170D] flex justify-center">
+              <img
+                src={inspectedAlumni.photoDataUrl}
+                alt={inspectedAlumni.fullName}
+                className="max-h-[65vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+            <div className="p-4 text-xs text-[#6D4422]">{inspectedAlumni.memoryText}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /dbk50-staff-gate
+Disallow: /ba-family-gate

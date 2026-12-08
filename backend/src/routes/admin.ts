@@ -1,0 +1,741 @@
+import { Router } from 'express';
+import {
+  AdminRole,
+  DepartmentCode,
+  DEPARTMENTS,
+  PublicSiteConfig,
+  StudentEditableFields,
+} from '../types.js';
+import {
+  canAccessDepartment,
+  requireAdminOrSuper,
+  requireStaff,
+  requireSuperAdmin,
+} from '../middleware/auth.js';
+import {
+  createBroadcastLog,
+  createLesson,
+  createStudent,
+  deleteAdminUser,
+  deleteAlumniMemory,
+  deleteLesson,
+  deleteStudent,
+  findAdminByUsername,
+  findStudentByIdNumber,
+  getAdminById,
+  getPublicSiteConfig,
+  getStudentById,
+  listAdminUsers,
+  listAlumniMemories,
+  listAttendance,
+  listBroadcasts,
+  listLessons,
+  listStudents,
+  listSupportTickets,
+  recordAttendance,
+  saveAdminUser,
+  savePublicSiteConfig,
+  StoredAdminUser,
+  updateAlumniMemoryStatus,
+  updateStudent,
+  updateSupportTicket,
+} from '../services/datastore.js';
+import { generateStudentIdCardPng } from '../services/idCardGenerator.js';
+import { sendTelegramMessage } from '../services/telegramBot.js';
+import { hashPassword, validatePhotoDataUrl } from '../utils/crypto.js';
+
+const router = Router();
+const VALID_DEPTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+
+// ---------- Overview & Analytics ----------
+router.get('/overview', requireStaff, async (req, res) => {
+  try {
+    const user = req.authUser!;
+    const [allStudents, attendance, alumni, tickets] = await Promise.all([
+      listStudents(),
+      listAttendance(),
+      listAlumniMemories(false),
+      listSupportTickets(),
+    ]);
+
+    const scopedStudents =
+      user.role === 'teacher'
+        ? allStudents.filter((s) => canAccessDepartment(user, s.department))
+        : allStudents;
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayAttendance = attendance.filter(
+      (a) => a.date === todayStr && (user.role !== 'teacher' || canAccessDepartment(user, a.department))
+    );
+
+    const byDepartment = DEPARTMENTS.map((d) => ({
+      code: d.code,
+      nameAm: d.nameAm,
+      nameEn: d.nameEn,
+      count: scopedStudents.filter((s) => s.department === d.code && s.status === 'approved').length,
+    }));
+
+    // Last 7 days attendance trend
+    const trend: Array<{ date: string; count: number }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const dt = new Date(Date.now() - i * 86400_000).toISOString().slice(0, 10);
+      const count = attendance.filter(
+        (a) => a.date === dt && (user.role !== 'teacher' || canAccessDepartment(user, a.department))
+      ).length;
+      trend.push({ date: dt, count });
+    }
+
+    res.json({
+      totalStudents: scopedStudents.length,
+      approvedStudents: scopedStudents.filter((s) => s.status === 'approved').length,
+      pendingRegistrations: scopedStudents.filter((s) => s.status === 'pending').length,
+      pendingEdits: scopedStudents.filter((s) => s.editStatus === 'pending').length,
+      todayAttendanceCount: todayAttendance.length,
+      openTickets: tickets.filter((t) => t.status === 'open').length,
+      alumniTotal: alumni.length,
+      alumniPending: alumni.filter((a) => a.status === 'pending').length,
+      alumniApproved: alumni.filter((a) => a.status === 'approved').length,
+      alumniRsvpYes: alumni.filter((a) => a.attendingJubilee).length,
+      byDepartment,
+      attendanceTrend: trend,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Member Directory & Approvals ----------
+router.get('/students', requireStaff, async (req, res) => {
+  try {
+    const user = req.authUser!;
+    const students = await listStudents();
+    const scoped =
+      user.role === 'teacher' ? students.filter((s) => canAccessDepartment(user, s.department)) : students;
+    res.json({ students: scoped });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/students', requireAdminOrSuper, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const dept = body.department as DepartmentCode;
+    if (!VALID_DEPTS.includes(dept)) {
+      res.status(400).json({ error: 'Invalid department code.' });
+      return;
+    }
+    if (typeof body.fullName !== 'string' || body.fullName.trim().length < 2) {
+      res.status(400).json({ error: 'Full name is required.' });
+      return;
+    }
+    const photoCheck = validatePhotoDataUrl(body.photoDataUrl);
+    if (!photoCheck.valid || !photoCheck.value) {
+      res.status(400).json({ error: photoCheck.reason || 'Valid student photo <= 5 MB is required.' });
+      return;
+    }
+
+    const created = await createStudent({
+      fullName: body.fullName.trim(),
+      baptismalName: String(body.baptismalName || '').trim(),
+      gender: body.gender === 'Female' ? 'Female' : 'Male',
+      age: Math.max(4, Math.min(99, Number(body.age) || 18)),
+      educationLevel: String(body.educationLevel || '').trim(),
+      phone: String(body.phone || '').trim(),
+      department: dept,
+      occupation: String(body.occupation || '').trim(),
+      emergencyContact: String(body.emergencyContact || '').trim(),
+      photoDataUrl: photoCheck.value,
+      telegramId: body.telegramId ? String(body.telegramId).trim() : undefined,
+      parentTelegramId: body.parentTelegramId ? String(body.parentTelegramId).trim() : undefined,
+      status: body.status === 'pending' ? 'pending' : 'approved',
+      approvedBy: req.authUser!.username,
+    });
+    res.status(201).json({ student: created });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.patch('/students/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const existing = await getStudentById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const patch: Record<string, unknown> = {};
+
+    const stringKeys: Array<keyof StudentEditableFields> = [
+      'fullName',
+      'baptismalName',
+      'educationLevel',
+      'phone',
+      'occupation',
+      'emergencyContact',
+    ];
+    for (const k of stringKeys) {
+      if (typeof body[k] === 'string') patch[k] = body[k].trim();
+    }
+    if (body.gender === 'Male' || body.gender === 'Female') patch.gender = body.gender;
+    if (body.age !== undefined) patch.age = Math.max(4, Math.min(99, Number(body.age) || existing.age));
+    if (body.department && VALID_DEPTS.includes(body.department)) patch.department = body.department;
+    if (body.telegramId !== undefined) patch.telegramId = String(body.telegramId).trim();
+    if (body.parentTelegramId !== undefined) patch.parentTelegramId = String(body.parentTelegramId).trim();
+
+    if (body.photoDataUrl && body.photoDataUrl !== existing.photoDataUrl) {
+      const check = validatePhotoDataUrl(body.photoDataUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.reason });
+        return;
+      }
+      patch.photoDataUrl = check.value;
+    }
+
+    if (body.status === 'approved' || body.status === 'pending' || body.status === 'rejected') {
+      patch.status = body.status;
+      if (body.status === 'approved') patch.approvedBy = req.authUser!.username;
+    }
+
+    const updated = await updateStudent(existing.id, patch);
+
+    if (updated && body.status && body.status !== existing.status && updated.telegramId) {
+      const msg =
+        body.status === 'approved'
+          ? `✅ Congratulations ${updated.fullName}! Your registration (${updated.idNumber}) at Bete Abreham Sunday School has been APPROVED. Send /idcard to receive your PNG ID Card.`
+          : `ℹ️ Update on your Bete Abreham Sunday School registration (${updated.idNumber}): Status is now "${body.status}".`;
+      await sendTelegramMessage(updated.telegramId, msg);
+    }
+
+    res.json({ student: updated });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/students/:id/review-edit', requireAdminOrSuper, async (req, res) => {
+  try {
+    const existing = await getStudentById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    const { decision } = req.body || {};
+    if (decision !== 'approve' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be approve or reject.' });
+      return;
+    }
+
+    if (decision === 'approve' && existing.pendingEdits) {
+      const merged = {
+        ...existing.pendingEdits,
+        editStatus: 'none' as const,
+        pendingEdits: {},
+      };
+      const updated = await updateStudent(existing.id, merged);
+      if (updated?.telegramId) {
+        await sendTelegramMessage(
+          updated.telegramId,
+          `✅ Your requested profile updates for ${updated.idNumber} have been APPROVED and applied to your official ID Card.`
+        );
+      }
+      res.json({ student: updated });
+      return;
+    }
+
+    const updated = await updateStudent(existing.id, { editStatus: 'none', pendingEdits: {} });
+    if (updated?.telegramId) {
+      await sendTelegramMessage(
+        updated.telegramId,
+        `ℹ️ Your requested profile edit for ${updated.idNumber} was not approved. Please contact the Sunday School office for assistance.`
+      );
+    }
+    res.json({ student: updated });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/students/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const deleted = await deleteStudent(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    res.json({ ok: true, id: req.params.id });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- PNG ID Card Studio ----------
+router.get('/id-card/:studentId', requireStaff, async (req, res) => {
+  try {
+    const student = await getStudentById(req.params.studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, student.department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    const sideParam = req.query.side;
+    const side = sideParam === 'front' || sideParam === 'back' ? sideParam : 'combined';
+    const png = await generateStudentIdCardPng(student, side);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Disposition', `inline; filename="${student.idNumber}-${side}.png"`);
+    res.send(png);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Attendance Scanner ----------
+router.get('/attendance', requireStaff, async (req, res) => {
+  try {
+    const date = typeof req.query.date === 'string' ? req.query.date : undefined;
+    const rows = await listAttendance({ date });
+    const scoped =
+      req.authUser!.role === 'teacher'
+        ? rows.filter((r) => canAccessDepartment(req.authUser!, r.department))
+        : rows;
+    res.json({ records: scoped });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/attendance/check-in', requireStaff, async (req, res) => {
+  try {
+    const { qrPayload, studentId, idNumber, sessionLabel, date, method } = req.body || {};
+    let student = null;
+
+    if (typeof qrPayload === 'string' && qrPayload.startsWith('BAB:')) {
+      const parts = qrPayload.split(':');
+      if (parts[2]) student = await getStudentById(parts[2]);
+      if (!student && parts[1]) student = await findStudentByIdNumber(parts[1]);
+    } else if (typeof studentId === 'string' && studentId) {
+      student = await getStudentById(studentId);
+    } else if (typeof idNumber === 'string' && idNumber) {
+      student = await findStudentByIdNumber(idNumber);
+    }
+
+    if (!student) {
+      res.status(404).json({ error: 'No student found matching QR code or ID number.' });
+      return;
+    }
+    if (student.status !== 'approved') {
+      res.status(400).json({ error: `Student ${student.fullName} is currently "${student.status}" and not approved.` });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, student.department)) {
+      res.status(403).json({ error: `Your account is not scoped to department ${student.department}.` });
+      return;
+    }
+
+    const record = await recordAttendance({
+      studentId: student.id,
+      studentName: student.fullName,
+      idNumber: student.idNumber,
+      department: student.department,
+      date: typeof date === 'string' && date ? date : new Date().toISOString().slice(0, 10),
+      sessionLabel: typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'Sunday Assembly',
+      method: method === 'qr' ? 'qr' : 'manual',
+      markedBy: req.authUser!.username,
+    });
+    res.status(201).json({ record, student });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Lesson Library ----------
+router.get('/lessons', requireStaff, async (req, res) => {
+  try {
+    const lessons = await listLessons();
+    const scoped =
+      req.authUser!.role === 'teacher'
+        ? lessons.filter((l) => canAccessDepartment(req.authUser!, l.department))
+        : lessons;
+    res.json({ lessons: scoped });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/lessons', requireStaff, async (req, res) => {
+  try {
+    const { department, titleAm, titleEn, summaryAm, summaryEn, contentUrlOrBody, scheduleNoteAm, scheduleNoteEn } =
+      req.body || {};
+    if (!VALID_DEPTS.includes(department)) {
+      res.status(400).json({ error: 'Invalid department.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    if (typeof titleEn !== 'string' || !titleEn.trim()) {
+      res.status(400).json({ error: 'Lesson title is required.' });
+      return;
+    }
+
+    const lesson = await createLesson({
+      department,
+      titleAm: String(titleAm || titleEn).trim(),
+      titleEn: titleEn.trim(),
+      summaryAm: String(summaryAm || '').trim(),
+      summaryEn: String(summaryEn || '').trim(),
+      contentUrlOrBody: String(contentUrlOrBody || '').trim(),
+      scheduleNoteAm: String(scheduleNoteAm || '').trim(),
+      scheduleNoteEn: String(scheduleNoteEn || '').trim(),
+      createdBy: req.authUser!.username,
+    });
+    res.status(201).json({ lesson });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/lessons/:id', requireStaff, async (req, res) => {
+  try {
+    const all = await listLessons();
+    const target = all.find((l) => l.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Lesson not found.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, target.department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    await deleteLesson(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Support & Leave Desk ----------
+router.get('/tickets', requireStaff, async (req, res) => {
+  try {
+    const tickets = await listSupportTickets();
+    const scoped =
+      req.authUser!.role === 'teacher'
+        ? tickets.filter((t) => canAccessDepartment(req.authUser!, t.department))
+        : tickets;
+    res.json({ tickets: scoped });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/tickets/:id/reply', requireStaff, async (req, res) => {
+  try {
+    const tickets = await listSupportTickets();
+    const target = tickets.find((t) => t.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, target.department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    const { replyText, status } = req.body || {};
+    if (typeof replyText !== 'string' || !replyText.trim()) {
+      res.status(400).json({ error: 'Reply text is required.' });
+      return;
+    }
+
+    const updated = await updateSupportTicket(target.id, {
+      adminReply: replyText.trim(),
+      repliedBy: req.authUser!.username,
+      status: status === 'closed' ? 'closed' : 'replied',
+    });
+
+    let telegramDelivered = false;
+    if (target.telegramId) {
+      const result = await sendTelegramMessage(
+        target.telegramId,
+        `💬 Reply from Bete Abreham Sunday School Desk (${req.authUser!.fullName}):\n\n${replyText.trim()}`
+      );
+      telegramDelivered = result.ok;
+    }
+
+    res.json({ ticket: updated, telegramDelivered });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Broadcast Center ----------
+router.get('/broadcasts', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const broadcasts = await listBroadcasts();
+    res.json({ broadcasts });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Super Admin Website, Jubilee, Alumni & Admin Management ----------
+router.put('/site-config', requireSuperAdmin, async (req, res) => {
+  try {
+    const current = await getPublicSiteConfig();
+    const incoming = req.body as Partial<PublicSiteConfig>;
+    const merged: PublicSiteConfig = {
+      ...current,
+      ...incoming,
+      contactPhone: typeof incoming.contactPhone === 'string' ? incoming.contactPhone.trim() : current.contactPhone,
+      googleMapsUrl:
+        typeof incoming.googleMapsUrl === 'string' && /^https?:\/\//i.test(incoming.googleMapsUrl.trim())
+          ? incoming.googleMapsUrl.trim()
+          : current.googleMapsUrl,
+    };
+    const saved = await savePublicSiteConfig(merged);
+    res.json({ config: saved });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.get('/alumni', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const memories = await listAlumniMemories(false);
+    res.json({ memories });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.patch('/alumni/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const { status } = req.body || {};
+    if (status !== 'approved' && status !== 'rejected' && status !== 'pending') {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const updated = await updateAlumniMemoryStatus(req.params.id, status, req.authUser!.username);
+    if (!updated) {
+      res.status(404).json({ error: 'Alumni submission not found.' });
+      return;
+    }
+    res.json({ memory: updated });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/alumni/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const ok = await deleteAlumniMemory(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Alumni submission not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.get('/alumni/export.csv', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const all = await listAlumniMemories(false);
+    const esc = (v: string | boolean | undefined) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['ID', 'Full Name', 'Era', 'Department', 'Contact', 'Attending Jubilee', 'Status', 'Memory', 'Created At'].join(',');
+    const rows = all.map((m) =>
+      [
+        esc(m.id),
+        esc(m.fullName),
+        esc(m.era),
+        esc(m.department),
+        esc(m.contactHandle),
+        esc(m.attendingJubilee ? 'Yes' : 'No'),
+        esc(m.status),
+        esc(m.memoryText),
+        esc(m.createdAt),
+      ].join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bete-abreham-50th-alumni.csv"');
+    res.send('\uFEFF' + [header, ...rows].join('\n'));
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- Super Admin Account Management (Zewdneh Only) ----------
+router.get('/users', requireSuperAdmin, async (_req, res) => {
+  try {
+    const users = await listAdminUsers();
+    const safeUsers = users.map(({ passwordHash: _omitted, ...u }) => u);
+    res.json({ users: safeUsers });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/users', requireSuperAdmin, async (req, res) => {
+  try {
+    const { username, fullName, role, departments, telegramId, password } = req.body || {};
+    if (typeof username !== 'string' || username.trim().length < 3) {
+      res.status(400).json({ error: 'Username must be at least 3 characters.' });
+      return;
+    }
+    if (username.trim().toLowerCase() === 'zewdneh' || role === 'super_admin') {
+      res.status(400).json({ error: 'Zewdneh is the sole super_admin. Create admin or teacher accounts only.' });
+      return;
+    }
+    if (role !== 'admin' && role !== 'teacher') {
+      res.status(400).json({ error: 'Role must be admin or teacher.' });
+      return;
+    }
+    if (typeof password !== 'string' || password.length < 8) {
+      res.status(400).json({ error: 'Initial password must be at least 8 characters.' });
+      return;
+    }
+    const duplicate = await findAdminByUsername(username);
+    if (duplicate) {
+      res.status(409).json({ error: 'Username already exists.' });
+      return;
+    }
+
+    const validDepts = Array.isArray(departments)
+      ? (departments.filter((d) => VALID_DEPTS.includes(d)) as DepartmentCode[])
+      : VALID_DEPTS;
+
+    const created: StoredAdminUser = {
+      id: `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      username: username.trim(),
+      fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : username.trim(),
+      role: role as AdminRole,
+      departments: validDepts.length > 0 ? validDepts : ['GEN'],
+      telegramId: typeof telegramId === 'string' ? telegramId.trim() : '',
+      active: true,
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+
+    await saveAdminUser(created);
+    const { passwordHash: _omitted, ...safe } = created;
+    res.status(201).json({ user: safe });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.patch('/users/:id', requireSuperAdmin, async (req, res) => {
+  try {
+    const existing = await getAdminById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const { fullName, role, departments, telegramId, active, newPassword } = req.body || {};
+
+    if (existing.role === 'super_admin') {
+      // Allow Zewdneh to update his own telegramId or password, never demote
+      const updatedSuper: StoredAdminUser = {
+        ...existing,
+        telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
+        passwordHash:
+          typeof newPassword === 'string' && newPassword.length >= 8
+            ? hashPassword(newPassword)
+            : existing.passwordHash,
+      };
+      await saveAdminUser(updatedSuper);
+      const { passwordHash: _omitted, ...safe } = updatedSuper;
+      res.json({ user: safe });
+      return;
+    }
+
+    const nextRole = role === 'admin' || role === 'teacher' ? role : existing.role;
+    const validDepts = Array.isArray(departments)
+      ? (departments.filter((d) => VALID_DEPTS.includes(d)) as DepartmentCode[])
+      : existing.departments;
+
+    const updated: StoredAdminUser = {
+      ...existing,
+      fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : existing.fullName,
+      role: nextRole,
+      departments: validDepts,
+      telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
+      active: typeof active === 'boolean' ? active : existing.active,
+      passwordHash:
+        typeof newPassword === 'string' && newPassword.length >= 8
+          ? hashPassword(newPassword)
+          : existing.passwordHash,
+    };
+    await saveAdminUser(updated);
+    const { passwordHash: _omitted, ...safe } = updated;
+    res.json({ user: safe });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/users/:id', requireSuperAdmin, async (req, res) => {
+  try {
+    const existing = await getAdminById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (existing.role === 'super_admin') {
+      res.status(403).json({ error: 'The sole super_admin account (Zewdneh) cannot be deleted.' });
+      return;
+    }
+    await deleteAdminUser(existing.id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Export helper route logic for /api/telegram/send
+export async function handleTelegramProxySend(
+  senderUsername: string,
+  targetDepartment: DepartmentCode | 'ALL' | 'DIRECT',
+  message: string,
+  directChatId?: string
+) {
+  if (targetDepartment === 'DIRECT' && directChatId) {
+    const res = await sendTelegramMessage(directChatId, message);
+    return { recipientCount: 1, sentCount: res.ok ? 1 : 0, failedCount: res.ok ? 0 : 1, error: res.error };
+  }
+
+  const students = await listStudents();
+  const recipients = students.filter(
+    (s) =>
+      s.status === 'approved' &&
+      s.telegramId &&
+      (targetDepartment === 'ALL' || s.department === targetDepartment)
+  );
+
+  const uniqueChatIds = Array.from(new Set(recipients.map((s) => s.telegramId!)));
+  let sentCount = 0;
+  let failedCount = 0;
+  for (const chatId of uniqueChatIds) {
+    const result = await sendTelegramMessage(chatId, message);
+    if (result.ok) sentCount++;
+    else failedCount++;
+  }
+
+  const log = await createBroadcastLog({
+    targetDepartment: targetDepartment === 'DIRECT' ? 'ALL' : targetDepartment,
+    message,
+    recipientCount: uniqueChatIds.length,
+    sentCount,
+    failedCount,
+    sentBy: senderUsername,
+  });
+
+  return { log, recipientCount: uniqueChatIds.length, sentCount, failedCount };
+}
+
+export default router;
