@@ -7,6 +7,7 @@ import {
   listAlumniMemories,
 } from '../services/datastore.js';
 import { isTelegramBotActive } from '../services/telegramBot.js';
+import { realtimeBus, RealtimeTopic } from '../services/realtimeBus.js';
 import { validatePhotoDataUrl } from '../utils/crypto.js';
 
 const router = Router();
@@ -18,6 +19,30 @@ router.get('/health', (_req, res) => {
     datastore: getDatastoreMode(),
     telegramBotActive: isTelegramBotActive(),
     timestamp: new Date().toISOString(),
+  });
+});
+
+router.get('/public/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ topic: 'connected', timestamp: Date.now() })}\n\n`);
+
+  const onUpdate = (payload: { topic: RealtimeTopic; timestamp: number }) => {
+    if (payload.topic === 'alumni' || payload.topic === 'config') {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+  realtimeBus.on('update', onUpdate);
+  const keepalive = setInterval(() => {
+    res.write(': keepalive\n\n');
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(keepalive);
+    realtimeBus.off('update', onUpdate);
   });
 });
 

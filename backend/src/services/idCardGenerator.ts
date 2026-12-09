@@ -221,7 +221,7 @@ async function drawFrontCard(ctx: CanvasRenderingContext2D, student: StudentReco
   );
   drawScriptText(
     ctx,
-    'ቤተ አብርሃም ሰንበት ት/ቤት — ፶ኛ ዓመት ወርቃማ ኢዮቤልዩ (1969–2019 ዓ.ም)',
+    'ቤተ አብርሃም ሰንበት ት/ቤት — የአባልነት መታወቂያ ካርድ',
     182,
     112,
     21,
@@ -232,7 +232,7 @@ async function drawFrontCard(ctx: CanvasRenderingContext2D, student: StudentReco
   );
   drawScriptText(
     ctx,
-    'Dessie Debre Betel Cathedral — Bete Abreham Sunday School · 50th Jubilee Member ID',
+    'Dessie Debre Betel Cathedral — Bete Abreham Sunday School · Official Member ID',
     182,
     146,
     16,
@@ -406,21 +406,34 @@ async function drawBackCard(ctx: CanvasRenderingContext2D, student: StudentRecor
 
   // Right-column details
   const rx = 396;
-  drawScriptText(ctx, 'የተረጋገጠ ስልክ / Verified Phone', rx, 186, 15, false, '#6D4422', 'left');
-  drawScriptText(ctx, student.phone || '—', rx, 218, 22, true, '#3D2314', 'left', 540);
+  drawScriptText(ctx, 'የተረጋገጠ ስልክ / Verified Phone', rx, 174, 15, false, '#6D4422', 'left');
+  drawScriptText(ctx, student.phone || '—', rx, 204, 22, true, '#3D2314', 'left', 540);
 
-  drawScriptText(ctx, 'የአደጋ ጊዜ ተጠሪ / Emergency Contact', rx, 272, 15, false, '#6D4422', 'left');
-  drawScriptText(ctx, student.emergencyContact || '—', rx, 304, 21, true, '#5C1616', 'left', 540);
+  drawScriptText(ctx, 'የአደጋ ጊዜ ተጠሪ / Emergency Contact', rx, 250, 15, false, '#6D4422', 'left');
+  drawScriptText(ctx, student.emergencyContact || '—', rx, 280, 21, true, '#5C1616', 'left', 540);
+
+  drawScriptText(ctx, 'ያጸደቀው / Approved By', rx, 326, 15, false, '#6D4422', 'left');
+  drawScriptText(
+    ctx,
+    student.approvedBy || (student.status === 'approved' ? 'Bete Abreham Admin' : 'Pending Approval'),
+    rx,
+    354,
+    20,
+    true,
+    '#5C1616',
+    'left',
+    540
+  );
 
   ctx.fillStyle = '#D9C7A6';
-  ctx.fillRect(rx, 330, 540, 2);
+  ctx.fillRect(rx, 374, 540, 2);
 
   drawScriptText(
     ctx,
     'ይህ መታወቂያ የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል',
     rx,
-    372,
-    17,
+    406,
+    16,
     false,
     '#3D2314',
     'left',
@@ -430,8 +443,8 @@ async function drawBackCard(ctx: CanvasRenderingContext2D, student: StudentRecor
     ctx,
     'ቤተ አብርሃም ሰንበት ት/ቤት ንብረት ነው። ቢጠፋ እባክዎ ወደ ጽ/ቤቱ ይመልሱ።',
     rx,
-    402,
-    17,
+    434,
+    16,
     false,
     '#3D2314',
     'left',
@@ -441,8 +454,8 @@ async function drawBackCard(ctx: CanvasRenderingContext2D, student: StudentRecor
     ctx,
     'Property of Bete Abreham Sunday School, Dessie, South Wollo Diocese.',
     rx,
-    442,
-    15,
+    464,
+    14,
     false,
     '#6D4422',
     'left',
@@ -451,10 +464,10 @@ async function drawBackCard(ctx: CanvasRenderingContext2D, student: StudentRecor
 
   // Telegram footer bar
   ctx.fillStyle = '#EFE6D5';
-  drawRoundedRect(ctx, rx, 476, 540, 92, 12);
+  drawRoundedRect(ctx, rx, 488, 540, 86, 12);
   ctx.fill();
-  drawScriptText(ctx, 'Official Channel: https://t.me/beteabrhamss', rx + 20, 514, 17, true, '#5C1616', 'left', 500);
-  drawScriptText(ctx, 'Registration Bot: @BeteAbrehamRegistrationBot', rx + 20, 548, 16, false, '#3D2314', 'left', 500);
+  drawScriptText(ctx, 'Official Channel: https://t.me/beteabrhamss', rx + 20, 522, 16, true, '#5C1616', 'left', 500);
+  drawScriptText(ctx, 'Registration Bot: @BeteAbrehamRegistrationBot', rx + 20, 554, 15, false, '#3D2314', 'left', 500);
 
   ctx.restore();
 }

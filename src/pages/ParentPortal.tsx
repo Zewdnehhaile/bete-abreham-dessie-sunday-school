@@ -250,7 +250,7 @@ export function ParentPortal() {
                 <span>{pickText(lang, 'PNG መታወቂያ አውርድ', 'Download PNG ID Card')}</span>
               </button>
             </div>
-            <DigitalIdCard student={stu} lang={lang} />
+            <DigitalIdCard student={stu} lang={lang} mode="both" />
           </div>
         ))}
 

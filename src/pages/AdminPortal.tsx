@@ -4,20 +4,24 @@ import {
   BookOpen,
   Check,
   CreditCard,
+  Eye,
+  EyeOff,
   ImagePlus,
   LayoutDashboard,
   LogOut,
   MessageSquare,
   Plus,
+  Printer,
   QrCode,
   Radio,
+  RefreshCw,
   Settings,
-  Shield,
   Trash2,
   Users,
   X,
   ZoomIn,
 } from 'lucide-react';
+import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   AdminUser,
   AlumniMemory,
@@ -39,7 +43,9 @@ import {
   compressImageFileToDataUrl,
   fetchAuthenticatedBlobUrl,
   setAuthToken,
+  subscribeSse,
 } from '../lib/api';
+import { auth, googleProvider } from '../lib/firebase';
 import { pickText } from '../lib/i18n';
 
 type AdminTab =
@@ -84,6 +90,7 @@ export function AdminPortal() {
   // Login & Bootstrap form state
   const [username, setUsername] = useState('Zewdneh');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [bootstrapTelegramId, setBootstrapTelegramId] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
@@ -122,8 +129,13 @@ export function AdminPortal() {
   const [formTelegramId, setFormTelegramId] = useState('');
   const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('');
 
-  // ID Card Studio state
+  // ID Card Studio & 2-Up PDF Print Studio state
   const [selectedCardStudentId, setSelectedCardStudentId] = useState<string>('');
+  const [idCardSearch, setIdCardSearch] = useState('');
+  const [idCardStatusFilter, setIdCardStatusFilter] = useState<'ALL' | 'approved' | 'pending'>('ALL');
+  const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
+  const [printScope, setPrintScope] = useState<'selected-one' | 'batch'>('batch');
+  const [printSideMode, setPrintSideMode] = useState<'front-only' | 'back-only' | 'front-then-back'>('front-only');
   const [pngPreviewUrl, setPngPreviewUrl] = useState<string | null>(null);
   const [pngLoading, setPngLoading] = useState(false);
 
@@ -162,9 +174,12 @@ export function AdminPortal() {
     const promises: Promise<void>[] = [
       apiFetch<OverviewStats>('/api/admin/overview').then(setOverview),
       apiFetch<{ students: StudentRecord[] }>('/api/admin/students').then((r) => {
-        setStudents(r.students || []);
-        if (r.students?.length && !selectedCardStudentId) {
-          setSelectedCardStudentId(r.students[0].id);
+        const list = r.students || [];
+        setStudents(list);
+        if (list.length > 0) {
+          setSelectedCardStudentId((prev) =>
+            prev && list.some((s) => s.id === prev) ? prev : list[0].id
+          );
         }
       }),
       apiFetch<{ records: AttendanceRecord[] }>('/api/admin/attendance').then((r) => setAttendance(r.records || [])),
@@ -189,7 +204,7 @@ export function AdminPortal() {
     }
 
     await Promise.all(promises);
-  }, [selectedCardStudentId]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -215,6 +230,37 @@ export function AdminPortal() {
       active = false;
     };
   }, [loadWorkspaceData]);
+
+  // Real-time instant sync (SSE stream + focus/visibility + gentle fallback refresh)
+  useEffect(() => {
+    if (!user) return;
+    const unsubscribe = subscribeSse('/api/admin/stream', ({ topic }) => {
+      if (topic !== 'connected') {
+        void loadWorkspaceData(user);
+      }
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !showEnrollModal) {
+        void loadWorkspaceData(user);
+      }
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !showEnrollModal) {
+        void loadWorkspaceData(user);
+      }
+    }, 10_000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(interval);
+    };
+  }, [user, showEnrollModal, loadWorkspaceData]);
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -255,11 +301,39 @@ export function AdminPortal() {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const idToken = await cred.user.getIdToken();
+      await signOut(auth).catch(() => undefined);
+
+      const res = await apiFetch<{ token: string; user: SessionUser }>('/api/auth/admin/google', {
+        method: 'POST',
+        body: JSON.stringify({ idToken }),
+      });
+      setAuthToken(res.token);
+      setUser(res.user);
+      await loadWorkspaceData(res.user);
+    } catch (err) {
+      const msg = (err as Error).message || 'Google sign-in failed.';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError('Google sign-in popup was closed before completing.');
+      } else {
+        setAuthError(msg);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleLogout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setAuthToken(null);
     setUser(null);
     setPassword('');
+    setShowPassword(false);
   };
 
   const filteredStudents = useMemo(() => {
@@ -516,14 +590,24 @@ export function AdminPortal() {
               </p>
               <div>
                 <label className="block text-xs font-semibold text-[#3D2314] mb-1">Master Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full pl-3 pr-10 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6D4422] hover:text-[#5C1616] cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#3D2314] mb-1">
@@ -549,38 +633,80 @@ export function AdminPortal() {
               </button>
             </form>
           ) : (
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#3D2314] mb-1">Username</label>
-                <input
-                  type="text"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
-                />
+            <div className="space-y-4">
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#3D2314] mb-1">Username</label>
+                  <input
+                    type="text"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#3D2314] mb-1">Password</label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full pl-3 pr-10 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6D4422] hover:text-[#5C1616] cursor-pointer"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                {authError && (
+                  <div className="p-2.5 rounded-lg bg-[#5C1616]/10 text-xs text-[#5C1616]">{authError}</div>
+                )}
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 rounded-lg bg-[#5C1616] hover:bg-[#430E0E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
+                >
+                  {authLoading ? 'Signing in...' : 'Sign In to Management Suite'}
+                </button>
+              </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-[#DFD2BA]" />
+                <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-[#6D4422]">
+                  {pickText(lang, 'ወይም', 'or')}
+                </span>
+                <div className="flex-grow border-t border-[#DFD2BA]" />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#3D2314] mb-1">Password</label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#C5933A]/60 bg-[#FAF6EE]"
-                />
-              </div>
-              {authError && (
-                <div className="p-2.5 rounded-lg bg-[#5C1616]/10 text-xs text-[#5C1616]">{authError}</div>
-              )}
+
               <button
-                type="submit"
+                type="button"
                 disabled={authLoading}
-                className="w-full py-2.5 rounded-lg bg-[#5C1616] hover:bg-[#430E0E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
+                onClick={handleGoogleLogin}
+                className="w-full py-2.5 px-4 rounded-lg border border-[#C5933A] bg-[#FAF6EE] hover:bg-white text-[#3D2314] text-sm font-semibold flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
               >
-                {authLoading ? 'Signing in...' : 'Sign In to Management Suite'}
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.8-5.4 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.3 14.6 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"
+                  />
+                </svg>
+                <span>{pickText(lang, 'በGoogle ኢሜይል ይግቡ', 'Sign in with Google Email')}</span>
               </button>
-            </form>
+              <p className="text-[11px] text-center text-[#6D4422]">
+                {pickText(
+                  lang,
+                  'በSuper Admin አስቀድሞ የተመዘገበ የሰራተኛ Google ኢሜይል ብቻ መግባት ይችላል።',
+                  'Only pre-created staff accounts with a linked Google email can sign in.'
+                )}
+              </p>
+            </div>
           )}
         </div>
       </div>
@@ -588,6 +714,59 @@ export function AdminPortal() {
   }
 
   const selectedCardStudent = students.find((s) => s.id === selectedCardStudentId) || students[0] || null;
+
+  const filteredCardStudents = useMemo(() => {
+    return students.filter((s) => {
+      if (idCardStatusFilter !== 'ALL' && s.status !== idCardStatusFilter) return false;
+      if (idCardSearch.trim()) {
+        const q = idCardSearch.toLowerCase();
+        return (
+          s.fullName.toLowerCase().includes(q) ||
+          s.idNumber.toLowerCase().includes(q) ||
+          s.department.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [students, idCardSearch, idCardStatusFilter]);
+
+  const printTargetStudents = useMemo(() => {
+    if (printScope === 'selected-one') {
+      return selectedCardStudent ? [selectedCardStudent] : [];
+    }
+    if (selectedPrintIds.length > 0) {
+      return students.filter((s) => selectedPrintIds.includes(s.id));
+    }
+    return filteredCardStudents;
+  }, [printScope, selectedCardStudent, selectedPrintIds, students, filteredCardStudents]);
+
+  // Build print pages strictly matching: 1 side per page, max 2 students per PDF page
+  const printSheets = useMemo(() => {
+    const pages: Array<{ pageNumber: number; side: 'front' | 'back'; students: StudentRecord[] }> = [];
+    if (printScope === 'selected-one' && printTargetStudents.length === 1) {
+      const target = printTargetStudents[0];
+      if (printSideMode === 'front-only' || printSideMode === 'front-then-back') {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: [target] });
+      }
+      if (printSideMode === 'back-only' || printSideMode === 'front-then-back') {
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: [target] });
+      }
+      return pages;
+    }
+
+    for (let i = 0; i < printTargetStudents.length; i += 2) {
+      const pair = printTargetStudents.slice(i, i + 2);
+      if (printSideMode === 'front-only') {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
+      } else if (printSideMode === 'back-only') {
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
+      } else {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
+      }
+    }
+    return pages;
+  }, [printTargetStudents, printScope, printSideMode]);
 
   const navItems: Array<{ id: AdminTab; labelAm: string; labelEn: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'overview', labelAm: 'ማጠቃለያ', labelEn: 'Overview', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
@@ -613,7 +792,8 @@ export function AdminPortal() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF6EE] text-[#3D2314] flex flex-col lg:flex-row">
+    <>
+    <div className="min-h-screen bg-[#FAF6EE] text-[#3D2314] flex flex-col lg:flex-row print:hidden">
       {/* Sidebar */}
       <aside className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-[#DFD2BA] bg-[#F4ECE0] flex flex-col">
         <div className="p-5 border-b border-[#DFD2BA] flex items-center gap-3">
@@ -673,19 +853,30 @@ export function AdminPortal() {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="h-14 px-6 border-b border-[#DFD2BA] bg-[#FAF6EE] flex items-center justify-between gap-4">
-          <div className="text-xs text-[#6D4422] font-medium">
+          <div className="text-xs text-[#6D4422] font-medium truncate">
             Management Suite / {navItems.find((i) => i.id === activeTab)?.labelEn}
           </div>
-          {(user.role === 'admin' || user.role === 'super_admin') && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={openEnrollModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => void loadWorkspaceData(user)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] hover:bg-[#F2EADB] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              title={pickText(lang, 'አሁን አዘምን', 'Refresh Now')}
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}</span>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{pickText(lang, 'አዘምን', 'Sync')}</span>
             </button>
-          )}
+            {(user.role === 'admin' || user.role === 'super_admin') && (
+              <button
+                type="button"
+                onClick={openEnrollModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}</span>
+              </button>
+            )}
+          </div>
         </header>
 
         {statusBanner && (
@@ -945,42 +1136,261 @@ export function AdminPortal() {
           {/* ID CARD STUDIO */}
           {activeTab === 'idcards' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left 4 cols: Searchable Registered Student List + Checkboxes */}
               <div className="lg:col-span-4 rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-3">
-                <h3 className="font-semibold text-sm text-[#3D2314]">
-                  {pickText(lang, 'ተማሪ ይምረጡ', 'Select Student for ID Card')}
-                </h3>
-                {students.length === 0 ? (
-                  <p className="text-xs text-[#6D4422]">No students available yet.</p>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-semibold text-sm text-[#3D2314]">
+                    {pickText(lang, 'የተመዘገቡ ተማሪዎች ዝርዝር', 'Registered Students')} ({filteredCardStudents.length})
+                  </h3>
+                </div>
+
+                <input
+                  type="text"
+                  value={idCardSearch}
+                  onChange={(e) => setIdCardSearch(e.target.value)}
+                  placeholder={pickText(lang, 'በስም ወይም መለያ ፈልግ...', 'Search name or ID...')}
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {(['ALL', 'approved', 'pending'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setIdCardStatusFilter(st)}
+                      className={`px-2.5 py-1 rounded border cursor-pointer capitalize ${
+                        idCardStatusFilter === st
+                          ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                          : 'bg-white text-[#6D4422] border-[#DFD2BA]'
+                      }`}
+                    >
+                      {st === 'ALL' ? pickText(lang, 'ሁሉም', 'All') : st}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPrintIds(filteredCardStudents.map((s) => s.id))}
+                    className="ml-auto text-[#5C1616] hover:underline cursor-pointer"
+                  >
+                    {pickText(lang, 'ሁሉንም ምረጥ', 'Select All')}
+                  </button>
+                  {selectedPrintIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrintIds([])}
+                      className="text-[#6D4422] hover:underline cursor-pointer"
+                    >
+                      {pickText(lang, 'አጽዳ', 'Clear')}
+                    </button>
+                  )}
+                </div>
+
+                {filteredCardStudents.length === 0 ? (
+                  <p className="text-xs text-[#6D4422] py-4 text-center">No matching students available.</p>
                 ) : (
-                  <div className="space-y-1.5 max-h-96 overflow-y-auto">
-                    {students.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedCardStudentId(s.id);
-                          setPngPreviewUrl(null);
-                        }}
-                        className={`w-full text-left px-3 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                          selectedCardStudent?.id === s.id
-                            ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                            : 'bg-white text-[#3D2314] border-[#DFD2BA] hover:bg-[#F4ECE0]'
-                        }`}
-                      >
-                        <div className="font-semibold truncate">{s.fullName}</div>
-                        <div className="font-mono-tabular text-[11px] opacity-80">
-                          {s.idNumber} · {s.status}
+                  <div className="space-y-1.5 max-h-[32rem] overflow-y-auto pr-1">
+                    {filteredCardStudents.map((s) => {
+                      const isChecked = selectedPrintIds.includes(s.id);
+                      const isActive = selectedCardStudent?.id === s.id;
+                      return (
+                        <div
+                          key={s.id}
+                          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs border transition-colors ${
+                            isActive
+                              ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                              : 'bg-white text-[#3D2314] border-[#DFD2BA] hover:bg-[#F4ECE0]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() =>
+                              setSelectedPrintIds((prev) =>
+                                prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+                              )
+                            }
+                            aria-label={`Select ${s.fullName} for PDF batch`}
+                            className="w-3.5 h-3.5 accent-[#C5933A] cursor-pointer shrink-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCardStudentId(s.id);
+                              setPngPreviewUrl(null);
+                            }}
+                            className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
+                          >
+                            {s.photoDataUrl ? (
+                              <img
+                                src={s.photoDataUrl}
+                                alt={s.fullName}
+                                className="w-8 h-8 rounded object-cover object-top border border-[#C5933A]/60 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded bg-[#EFE6D5] shrink-0" />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold truncate">{s.fullName}</div>
+                              <div className="font-mono-tabular text-[11px] opacity-85 truncate">
+                                {s.idNumber} · {s.status}
+                                {s.approvedBy ? ` · ${s.approvedBy}` : ''}
+                              </div>
+                            </div>
+                          </button>
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
 
+              {/* Right 8 cols: Both-Sides View + 1-by-1 & 2-Students-Per-Page PDF Print Studio */}
               <div className="lg:col-span-8 space-y-5">
                 {selectedCardStudent && (
                   <>
-                    <DigitalIdCard student={selectedCardStudent} lang={lang} />
+                    <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-4">
+                      <DigitalIdCard student={selectedCardStudent} lang={lang} mode="both" />
+                    </div>
+
+                    {/* PDF & Print Controls: 1-by-1 OR All Registered (2 students per PDF page, 1 side per sheet) */}
+                    <div className="rounded-xl border border-[#C5933A] bg-[#F4ECE0] p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DFD2BA] pb-3">
+                        <div>
+                          <div className="text-sm font-bold text-[#3D2314]">
+                            {pickText(
+                              lang,
+                              'የመታወቂያ ህትመት እና PDF (በአንድ ገጽ 2 ተማሪዎች · 1 ገጽ ብቻ)',
+                              'ID Card Print & PDF Studio (2 Students / Page · 1 Side / Sheet)'
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6D4422]">
+                            {pickText(
+                              lang,
+                              `${printTargetStudents.length} ተማሪ(ዎች) → ${printSheets.length} A4 ገጽ(ዎች)`,
+                              `${printTargetStudents.length} student(s) ready → ${printSheets.length} A4 PDF page(s)`
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={printSheets.length === 0}
+                          onClick={() => window.print()}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] disabled:opacity-50 text-[#FAF6EE] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>{pickText(lang, 'አትም / PDF አውርድ', 'Print / Save PDF')}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="space-y-1.5">
+                          <span className="font-semibold text-[#3D2314] block">
+                            {pickText(lang, 'የህትመት ምርጫ (Scope)', 'Who to Print')}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPrintScope('selected-one')}
+                              className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
+                                printScope === 'selected-one'
+                                  ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                                  : 'bg-white text-[#3D2314] border-[#DFD2BA]'
+                              }`}
+                            >
+                              {pickText(lang, '1 በ1 (የተመረጠው ተማሪ)', 'One by One (Selected)')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintScope('batch')}
+                              className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
+                                printScope === 'batch'
+                                  ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                                  : 'bg-white text-[#3D2314] border-[#DFD2BA]'
+                              }`}
+                            >
+                              {selectedPrintIds.length > 0
+                                ? pickText(
+                                    lang,
+                                    `የተመረጡት (${selectedPrintIds.length})`,
+                                    `Checked Students (${selectedPrintIds.length})`
+                                  )
+                                : pickText(
+                                    lang,
+                                    `ሁሉም የተመዘገቡ (${filteredCardStudents.length})`,
+                                    `All Listed (${filteredCardStudents.length})`
+                                  )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <span className="font-semibold text-[#3D2314] block">
+                            {pickText(lang, 'በአንድ ገጽ ላይ (One Side per Sheet)', 'Sheet Side Layout')}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(
+                              [
+                                ['front-only', pickText(lang, 'ፊት ብቻ (2/ገጽ)', 'Front Only (2/page)')],
+                                ['back-only', pickText(lang, 'ኋላ ብቻ (2/ገጽ)', 'Back Only (2/page)')],
+                                ['front-then-back', pickText(lang, 'ፊት እና ኋላ ገጾች', 'Front + Back Sheets')],
+                              ] as const
+                            ).map(([val, label]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() => setPrintSideMode(val)}
+                                className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
+                                  printSideMode === val
+                                    ? 'bg-[#5C1616] text-white border-[#5C1616]'
+                                    : 'bg-white text-[#3D2314] border-[#DFD2BA]'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Sheet layout summary preview */}
+                      {printSheets.length > 0 && (
+                        <div className="pt-2 border-t border-[#DFD2BA] space-y-2">
+                          <div className="text-[11px] font-medium text-[#6D4422]">
+                            {pickText(
+                              lang,
+                              'የPDF ገጽ ቅድመ-እይታ (እያንዳንዱ ገጽ 1 ጎን እና እስከ 2 ተማሪዎች)',
+                              'PDF Page Layout Preview (1 side per page, up to 2 students per page)'
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-64 overflow-y-auto pr-1">
+                            {printSheets.map((sheet) => (
+                              <div
+                                key={`${sheet.pageNumber}-${sheet.side}`}
+                                className="rounded-lg border border-[#C5933A]/60 bg-white p-3 space-y-1.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between font-mono-tabular text-[11px] text-[#5C1616] font-semibold">
+                                  <span>Page {sheet.pageNumber}</span>
+                                  <span className="uppercase">{sheet.side} side</span>
+                                </div>
+                                {sheet.students.map((st) => (
+                                  <div
+                                    key={st.id}
+                                    className="px-2 py-1 rounded bg-[#FAF6EE] border border-[#DFD2BA] flex items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <span className="font-semibold truncate">{st.fullName}</span>
+                                    <span className="font-mono-tabular text-[#6D4422] shrink-0">
+                                      {st.idNumber}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Server-Rendered PNG Export */}
                     <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
@@ -988,7 +1398,7 @@ export function AdminPortal() {
                             Server-Rendered PNG ID Card (Ethiopic + DejaVuSans Fonts)
                           </div>
                           <div className="text-[11px] text-[#6D4422]">
-                            Crisp 1012px PNG output ready for printing or Telegram delivery
+                            Crisp 1012px PNG output ready for Telegram delivery or single-card download
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -1518,5 +1928,39 @@ export function AdminPortal() {
         </div>
       )}
     </div>
+
+    {/* Dedicated Print-to-PDF A4 Sheet Layer (Strictly 2 Students / Page, 1 Side / Sheet) */}
+    <div className="hidden print:block bg-white text-[#3D2314]">
+      {printSheets.map((sheet) => (
+        <div
+          key={`print-${sheet.pageNumber}-${sheet.side}`}
+          className="print-sheet-page w-full max-w-[185mm] mx-auto py-2 space-y-5"
+        >
+          <div className="flex items-center justify-between border-b border-[#DFD2BA] pb-1.5 text-[10px] text-[#6D4422]">
+            <span className="font-semibold text-[#5C1616]">
+              Bete Abreham Sunday School · Dessie Cathedral (50th Jubilee ID Print)
+            </span>
+            <span className="font-mono-tabular uppercase">
+              Page {sheet.pageNumber} · {sheet.side} Side ({sheet.students.length} student
+              {sheet.students.length > 1 ? 's' : ''})
+            </span>
+          </div>
+
+          <div className="space-y-6">
+            {sheet.students.map((st) => (
+              <div key={st.id} className="max-w-[140mm] mx-auto">
+                <DigitalIdCard
+                  student={st}
+                  lang={lang}
+                  mode={sheet.side === 'front' ? 'front-only' : 'back-only'}
+                  compact
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+    </>
   );
 }

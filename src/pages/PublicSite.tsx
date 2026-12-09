@@ -7,13 +7,10 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
-  ExternalLink,
   ImagePlus,
   MapPin,
   Menu,
   Phone,
-  Send,
   Users,
   X,
   ZoomIn,
@@ -26,10 +23,11 @@ import {
   Language,
   PublicSiteConfig,
 } from '../../shared/types';
-import { apiFetch, compressImageFileToDataUrl } from '../lib/api';
+import { apiFetch, compressImageFileToDataUrl, subscribeSse } from '../lib/api';
 import { COPY, pickText } from '../lib/i18n';
 import { HaregDivider } from '../components/EthiopianBorder';
 import { JubileeMedallion3D } from '../components/JubileeMedallion3D';
+import cathedralRealExterior from '../assets/images/dessie_debre_betel_exterior.jpg';
 
 const FALLBACK_CONFIG: PublicSiteConfig = {
   jubileeTargetIso: '2027-09-12T08:00:00+03:00',
@@ -64,7 +62,6 @@ export function PublicSite() {
 
   // Interactive fluid views (replaces rigid stacked grids)
   const [activeMilestoneIdx, setActiveMilestoneIdx] = useState(0);
-  const [activeDeptCode, setActiveDeptCode] = useState<DepartmentCode>('EDU');
   const [showRsvpForm, setShowRsvpForm] = useState(false);
 
   // Countdown state
@@ -91,23 +88,48 @@ export function PublicSite() {
 
   useEffect(() => {
     let mounted = true;
-    apiFetch<PublicSiteConfig>('/api/public/config')
-      .then((data) => {
-        if (mounted && data) setConfig(data);
-      })
-      .catch(() => undefined);
 
-    apiFetch<{ memories: AlumniMemory[] }>('/api/public/alumni')
-      .then((data) => {
-        if (mounted) setMemories(data.memories || []);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (mounted) setLoadingMemories(false);
-      });
+    const loadPublicConfig = () => {
+      apiFetch<PublicSiteConfig>('/api/public/config')
+        .then((data) => {
+          if (mounted && data) setConfig(data);
+        })
+        .catch(() => undefined);
+    };
+
+    const loadApprovedMemories = () => {
+      apiFetch<{ memories: AlumniMemory[] }>('/api/public/alumni')
+        .then((data) => {
+          if (mounted) setMemories(data.memories || []);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (mounted) setLoadingMemories(false);
+        });
+    };
+
+    loadPublicConfig();
+    loadApprovedMemories();
+
+    const unsubscribe = subscribeSse('/api/public/stream', ({ topic }) => {
+      if (topic === 'config') loadPublicConfig();
+      if (topic === 'alumni') loadApprovedMemories();
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadPublicConfig();
+        loadApprovedMemories();
+      }
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       mounted = false;
+      unsubscribe();
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 
@@ -159,8 +181,6 @@ export function PublicSite() {
   }, [lightboxMemory, lightboxIndex, photoMemories]);
 
   const activeMilestone = config.timeline[activeMilestoneIdx] || config.timeline[0];
-  const activeDept = DEPARTMENTS.find((d) => d.code === activeDeptCode) || DEPARTMENTS[0];
-  const activeDeptSchedule = config.departmentSchedules.find((s) => s.code === activeDeptCode);
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setSubmitError(null);
@@ -245,7 +265,7 @@ export function PublicSite() {
             {pickText(lang, COPY.brandShort.am, COPY.brandShort.en)}
           </a>
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-[#6D4422]">
+          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-[#6D4422]">
             <a href="#home" className="hover:text-[#5C1616] hover:underline underline-offset-4 whitespace-nowrap shrink-0">
               {pickText(lang, COPY.nav.home.am, COPY.nav.home.en)}
             </a>
@@ -257,9 +277,6 @@ export function PublicSite() {
             </a>
             <a href="#alumni" className="hover:text-[#5C1616] hover:underline underline-offset-4 whitespace-nowrap shrink-0">
               {pickText(lang, COPY.nav.alumni.am, COPY.nav.alumni.en)}
-            </a>
-            <a href="#departments" className="hover:text-[#5C1616] hover:underline underline-offset-4 whitespace-nowrap shrink-0">
-              {pickText(lang, COPY.nav.departments.am, COPY.nav.departments.en)}
             </a>
             <a href="#contact" className="hover:text-[#5C1616] hover:underline underline-offset-4 whitespace-nowrap shrink-0">
               {pickText(lang, COPY.nav.contact.am, COPY.nav.contact.en)}
@@ -275,14 +292,6 @@ export function PublicSite() {
             >
               {lang === 'am' ? 'EN' : 'አማርኛ'}
             </button>
-            <a
-              href={config.telegramBotUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {pickText(lang, 'በቴሌግራም ይመዝገቡ', 'Join via Bot')}
-            </a>
             <button
               type="button"
               onClick={() => setMobileMenuOpen((o) => !o)}
@@ -301,7 +310,6 @@ export function PublicSite() {
               ['#jubilee', COPY.nav.jubilee],
               ['#history', COPY.nav.history],
               ['#alumni', COPY.nav.alumni],
-              ['#departments', COPY.nav.departments],
               ['#contact', COPY.nav.contact],
             ].map(([href, labelObj]) => (
               <a
@@ -318,9 +326,19 @@ export function PublicSite() {
       </header>
 
       <main className="flex-1">
-        {/* HERO SECTION WITH INTERACTIVE 3D JUBILEE MEDALLION */}
-        <section id="home" className="bg-gradient-to-b from-[#FAF6EE] via-[#F7F0E4] to-[#F4ECE0]">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+        {/* HERO SECTION WITH CLEAR CATHEDRAL BACKGROUND & INTERACTIVE 3D JUBILEE MEDALLION */}
+        <section id="home" className="relative overflow-hidden bg-[#FAF6EE]">
+          <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+            <img
+              src={config.churchPhotoDataUrl || cathedralRealExterior}
+              alt=""
+              className="w-full h-full object-cover object-center opacity-70"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#FAF6EE]/90 via-[#FAF6EE]/62 to-[#FAF6EE]/18" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#FAF6EE]/20 via-transparent to-[#F4ECE0]/85" />
+          </div>
+
+          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-10 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -331,11 +349,11 @@ export function PublicSite() {
                 {pickText(lang, COPY.jubileeBadge.am, COPY.jubileeBadge.en)}
               </p>
 
-              <h1 className="font-editorial text-3xl sm:text-4xl lg:text-[2.65rem] font-bold text-[#3D2314] leading-[1.22] text-balance">
+              <h1 className="font-editorial text-3xl sm:text-4xl lg:text-[2.65rem] font-bold text-[#3D2314] leading-[1.22] text-balance [text-shadow:0_1px_10px_rgba(250,246,238,0.85)]">
                 {pickText(lang, COPY.officialName.am, COPY.officialName.en)}
               </h1>
 
-              <p className="text-base sm:text-lg text-[#6D4422] max-w-xl leading-relaxed">
+              <p className="text-base sm:text-lg text-[#4A2C16] font-medium max-w-xl leading-relaxed [text-shadow:0_1px_8px_rgba(250,246,238,0.85)]">
                 {pickText(
                   lang,
                   'ከ1969 እስከ 2019 ዓ.ም — ለ፶ ዓመታት የኦርቶዶክስ ተዋሕዶ እምነትን፣ ቅዱስ ዜማን፣ አብነት ትምህርትን እና መንፈሳዊ ሥነ-ምግባርን በደሴ ካቴድራል ያስተማረ የትውልድ ቤት።',
@@ -343,30 +361,23 @@ export function PublicSite() {
                 )}
               </p>
 
-              <div className="text-xs sm:text-sm text-[#6D4422] flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="text-xs sm:text-sm text-[#4A2C16] font-medium flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>{pickText(lang, COPY.diocese.am, COPY.diocese.en)}</span>
-                <span aria-hidden="true">·</span>
-                <span>{pickText(lang, '7 የአገልግሎት ክፍሎች', '7 Ministry Departments')}</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-3.5 pt-2">
                 <a
-                  href={config.telegramBotUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href="#history"
                   className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors"
                 >
-                  <Send className="w-4 h-4 shrink-0" />
-                  <span>{pickText(lang, COPY.ctaRegister.am, COPY.ctaRegister.en)}</span>
+                  <span>{pickText(lang, 'የ50 ዓመት የጸጋ ጉዞ', '50-Year Chronicle')}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
                 </a>
                 <a
-                  href={config.telegramChannelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#5C1616] border border-[#C5933A] bg-[#FAF6EE] hover:bg-[#F2EADB] rounded-lg transition-colors"
+                  href="#alumni"
+                  className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#5C1616] border border-[#C5933A] bg-[#FAF6EE]/95 hover:bg-[#F2EADB] rounded-lg transition-colors"
                 >
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>{pickText(lang, COPY.ctaChannel.am, COPY.ctaChannel.en)}</span>
+                  <span>{pickText(lang, 'የቀድሞ ተማሪዎች ማስታወሻ ግድግዳ', 'Alumni Memory Wall')}</span>
                 </a>
               </div>
             </motion.div>
@@ -378,7 +389,7 @@ export function PublicSite() {
           </div>
 
           {/* Full-width Operational Jubilee Countdown Ribbon (below Hero split) */}
-          <div id="jubilee" className="border-y border-[#DFD2BA] bg-[#FAF6EE]/80">
+          <div id="jubilee" className="relative z-10 border-y border-[#DFD2BA] bg-[#FAF6EE]/90 backdrop-blur-sm">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-1">
                 <div className="text-xs font-semibold text-[#5C1616]">
@@ -849,145 +860,17 @@ export function PublicSite() {
           )}
         </section>
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <HaregDivider />
-        </div>
-
-        {/* 7 DEPARTMENTS INTERACTIVE EXHIBITION CATALOG (Non-boxy 2-Column Index) */}
-        <section id="departments" className="max-w-7xl mx-auto px-4 sm:px-6 py-20 space-y-10">
-          <div className="max-w-2xl space-y-2">
-            <p className="text-xs font-semibold text-[#5C1616]">
-              {pickText(lang, 'መንፈሳዊ ክፍሎች', 'Ministry Structure')}
-            </p>
-            <h2 className="font-editorial text-2xl sm:text-4xl font-bold text-[#3D2314]">
-              {pickText(lang, 'ሰባቱ የአገልግሎት ክፍሎች እና ሳምንታዊ መርሐ ግብር', '7 Departments & Weekly Class Schedules')}
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-            {/* Interactive Catalog List */}
-            <div className="lg:col-span-5 divide-y divide-[#DFD2BA] border-y border-[#DFD2BA]">
-              {DEPARTMENTS.map((dept, i) => {
-                const isSelected = dept.code === activeDeptCode;
-                return (
-                  <button
-                    key={dept.code}
-                    type="button"
-                    onClick={() => setActiveDeptCode(dept.code)}
-                    className={`w-full py-3.5 px-3 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
-                      isSelected ? 'bg-[#5C1616] text-[#FAF6EE]' : 'hover:bg-[#F2EADB] text-[#3D2314]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span
-                        className={`font-mono-tabular text-xs font-semibold ${
-                          isSelected ? 'text-[#E8C784]' : 'text-[#5C1616]'
-                        }`}
-                      >
-                        0{i + 1}. {dept.code}
-                      </span>
-                      <span className="font-semibold text-sm truncate">
-                        {pickText(lang, dept.nameAm, dept.nameEn)}
-                      </span>
-                    </div>
-                    <ChevronRight className={`w-4 h-4 shrink-0 ${isSelected ? 'text-[#E8C784]' : 'text-[#6D4422]'}`} />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Detail Reading Canvas */}
-            <div className="lg:col-span-7 lg:pl-6">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={activeDept.code}
-                  initial={{ opacity: 0, x: 8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -8 }}
-                  transition={{ duration: 0.2 }}
-                  className="rounded-2xl bg-[#F4ECE0] p-8 space-y-6"
-                >
-                  <div className="space-y-2">
-                    <div className="text-xs font-mono-tabular font-semibold text-[#5C1616]">
-                      {activeDept.code} · {pickText(lang, activeDept.nameEn, activeDept.nameAm)}
-                    </div>
-                    <h3 className="font-editorial text-2xl sm:text-3xl font-bold text-[#3D2314]">
-                      {pickText(lang, activeDept.nameAm, activeDept.nameEn)}
-                    </h3>
-                  </div>
-
-                  <p className="text-base text-[#6D4422] leading-relaxed max-w-prose">
-                    {pickText(lang, activeDept.descriptionAm, activeDept.descriptionEn)}
-                  </p>
-
-                  <div className="pt-4 border-t border-[#DFD2BA] grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-                    <div className="flex items-start gap-2.5">
-                      <Clock className="w-4 h-4 text-[#5C1616] mt-0.5 shrink-0" />
-                      <div>
-                        <div className="text-xs text-[#6D4422]">
-                          {pickText(lang, 'ሳምንታዊ መርሐ ግብር', 'Weekly Schedule')}
-                        </div>
-                        <div className="font-semibold text-[#3D2314]">
-                          {pickText(
-                            lang,
-                            activeDeptSchedule?.scheduleAm || activeDept.defaultScheduleAm,
-                            activeDeptSchedule?.scheduleEn || activeDept.defaultScheduleEn
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-start gap-2.5">
-                      <MapPin className="w-4 h-4 text-[#5C1616] mt-0.5 shrink-0" />
-                      <div>
-                        <div className="text-xs text-[#6D4422]">
-                          {pickText(lang, 'የመማሪያ አዳራሽ', 'Cathedral Hall')}
-                        </div>
-                        <div className="font-semibold text-[#3D2314]">
-                          {pickText(
-                            lang,
-                            activeDeptSchedule?.hallAm || activeDept.roomOrHallAm,
-                            activeDeptSchedule?.hallEn || activeDept.roomOrHallEn
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    <a
-                      href={config.telegramBotUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 text-xs font-semibold text-[#5C1616] hover:underline underline-offset-4"
-                    >
-                      <span>
-                        {pickText(
-                          lang,
-                          'በዚህ ክፍል ለመመዝገብ @BeteAbrehamRegistrationBot ይክፈቱ',
-                          'Enroll in this department via @BeteAbrehamRegistrationBot'
-                        )}
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </a>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
-          </div>
-        </section>
-
         {/* DESSIE LOCATION & EDITABLE CONTACT SECTION */}
         <section id="contact" className="border-t border-[#DFD2BA] bg-[#F2EADB]/70">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-7 space-y-4">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-16 flex flex-col md:flex-row md:items-center justify-between gap-8">
+            <div className="space-y-4 max-w-2xl">
               <p className="text-xs font-semibold text-[#5C1616]">
-                {pickText(lang, 'አድራሻ እና የመገናኛ መስመሮች', 'Location & Official Channels')}
+                {pickText(lang, 'አድራሻ', 'Cathedral Location')}
               </p>
               <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-[#3D2314]">
                 {pickText(lang, 'የደሴ ደብረ ቤቴል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት', 'Visit Us in Dessie, South Wollo Diocese')}
               </h2>
-              <div className="space-y-2.5 text-sm text-[#3D2314] pt-2">
+              <div className="space-y-2.5 text-sm text-[#3D2314] pt-1">
                 <div className="flex items-start gap-2.5">
                   <MapPin className="w-4 h-4 text-[#5C1616] mt-0.5 shrink-0" />
                   <span>{pickText(lang, config.streetLandmarkAm, config.streetLandmarkEn)}</span>
@@ -999,90 +882,22 @@ export function PublicSite() {
                   </div>
                 )}
               </div>
-
-              <div className="flex flex-wrap gap-3 pt-3">
-                <a
-                  href={config.googleMapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] bg-[#FAF6EE] hover:bg-white rounded-lg transition-colors"
-                >
-                  <MapPin className="w-4 h-4 shrink-0" />
-                  <span>{pickText(lang, 'በጎግል ካርታ ይመልከቱ', 'Open in Google Maps')}</span>
-                </a>
-                <a
-                  href={config.telegramChannelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors"
-                >
-                  <Send className="w-4 h-4 shrink-0" />
-                  <span>t.me/beteabrhamss</span>
-                </a>
-                <a
-                  href={config.telegramBotUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#5C1616] border border-[#5C1616]/40 bg-[#FAF6EE] hover:bg-white rounded-lg transition-colors"
-                >
-                  <span>@BeteAbrehamRegistrationBot</span>
-                </a>
-              </div>
             </div>
 
-            <div className="lg:col-span-5 lg:border-l lg:border-[#DFD2BA] lg:pl-10 space-y-3">
-              <h3 className="font-editorial text-xl font-bold text-[#5C1616]">
-                {pickText(lang, 'በቴሌግራም ቦት አገልግሎቶች', 'Telegram Bot Services')}
-              </h3>
-              <ul className="text-sm text-[#6D4422] space-y-2.5 leading-relaxed">
-                <li>
-                  {pickText(
-                    lang,
-                    '• 10-ደረጃ የተማሪ ምዝገባ ከተረጋገጠ ስልክ እና ፎቶ ጋር',
-                    '• 10-step Student Registration with verified phone & ID photo'
-                  )}
-                </li>
-                <li>
-                  {pickText(
-                    lang,
-                    '• የጸደቀ የPNG ባለሁለት ገጽ መታወቂያ ማውረድ (/idcard)',
-                    '• Approved Dual-Sided PNG QR ID Card download (/idcard)'
-                  )}
-                </li>
-                <li>
-                  {pickText(
-                    lang,
-                    '• የ10 መስኮች መረጃ ማስተካከያ ጥያቄ እና የፈቃድ መልዕክት',
-                    '• 10-field self-edit requests & Sunday School leave desk'
-                  )}
-                </li>
-              </ul>
+            <div className="shrink-0">
+              <a
+                href={config.googleMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-3 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors"
+              >
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span>{pickText(lang, 'በጎግል ካርታ ይመልከቱ', 'Open in Google Maps')}</span>
+              </a>
             </div>
           </div>
         </section>
       </main>
-
-      {/* Public Footer (Zero hidden portal or admin login links) */}
-      <footer className="border-t border-[#DFD2BA] bg-[#FAF6EE]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#6D4422]">
-          <div>
-            {pickText(
-              lang,
-              '© 2019 ዓ.ም · የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት',
-              '© Dessie Debre Betel Holy Trinity & St. Gabriel Cathedral — Bete Abreham Sunday School'
-            )}
-          </div>
-          <div className="flex items-center gap-4">
-            <a href={config.telegramChannelUrl} target="_blank" rel="noopener noreferrer" className="hover:text-[#5C1616]">
-              t.me/beteabrhamss
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href={config.telegramBotUrl} target="_blank" rel="noopener noreferrer" className="hover:text-[#5C1616]">
-              @BeteAbrehamRegistrationBot
-            </a>
-          </div>
-        </div>
-      </footer>
 
       {/* Smart Photo Memory Lightbox Modal */}
       <AnimatePresence>

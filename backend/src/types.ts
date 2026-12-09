@@ -149,6 +149,7 @@ export interface PublicSiteConfig {
   timeline: TimelineMilestone[];
   jubileeEvents: JubileeEventItem[];
   departmentSchedules: DepartmentScheduleItem[];
+  churchPhotoDataUrl?: string;
   updatedAt?: string;
 }
 
@@ -192,6 +193,7 @@ export interface StudentRecord extends StudentEditableFields {
   createdAt: string;
   updatedAt: string;
   approvedBy?: string;
+  approvedAt?: string;
 }
 
 export interface AttendanceRecord {
@@ -242,6 +244,7 @@ export interface AdminUser {
   fullName: string;
   role: AdminRole;
   departments: DepartmentCode[];
+  email?: string;
   telegramId?: string;
   active: boolean;
   createdAt: string;

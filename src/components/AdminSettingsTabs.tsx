@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Download, Plus, Trash2, X, ZoomIn } from 'lucide-react';
+import { Check, Download, Eye, EyeOff, ImagePlus, Plus, Trash2, X, ZoomIn } from 'lucide-react';
 import {
   AdminRole,
   AdminUser,
@@ -9,8 +9,9 @@ import {
   Language,
   PublicSiteConfig,
 } from '../../shared/types';
-import { apiFetch, buildApiUrl, getAuthToken } from '../lib/api';
+import { apiFetch, buildApiUrl, compressImageFileToDataUrl, getAuthToken } from '../lib/api';
 import { pickText } from '../lib/i18n';
+import cathedralRealExterior from '../assets/images/dessie_debre_betel_exterior.jpg';
 
 interface AdminSettingsTabsProps {
   lang: Language;
@@ -38,9 +39,13 @@ export function AdminSettingsTabs({
   const [newFullName, setNewFullName] = useState('');
   const [newRole, setNewRole] = useState<AdminRole>('teacher');
   const [newDepts, setNewDepts] = useState<DepartmentCode[]>(['EDU']);
+  const [newEmail, setNewEmail] = useState('');
   const [newTelegramId, setNewTelegramId] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
+  const [editingEmailId, setEditingEmailId] = useState<string | null>(null);
+  const [editingEmailValue, setEditingEmailValue] = useState('');
 
   const toggleDeptSelection = (code: DepartmentCode) => {
     setNewDepts((prev) =>
@@ -107,20 +112,38 @@ export function AdminSettingsTabs({
           fullName: newFullName,
           role: newRole,
           departments: newRole === 'admin' ? DEPARTMENTS.map((d) => d.code) : newDepts,
+          email: newEmail,
           telegramId: newTelegramId,
           password: newPassword,
         }),
       });
       setNewUsername('');
       setNewFullName('');
+      setNewEmail('');
       setNewTelegramId('');
       setNewPassword('');
+      setShowNewPassword(false);
       await onRefreshAll();
       onStatusMessage(pickText(lang, 'አዲስ የአስተዳዳሪ/መምህር መለያ ተፈጥሯል።', 'Staff account created.'));
     } catch (err) {
       onStatusMessage((err as Error).message);
     } finally {
       setCreatingUser(false);
+    }
+  };
+
+  const handleSaveStaffEmail = async (u: AdminUser) => {
+    try {
+      await apiFetch(`/api/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ email: editingEmailValue.trim() }),
+      });
+      setEditingEmailId(null);
+      setEditingEmailValue('');
+      await onRefreshAll();
+      onStatusMessage(pickText(lang, 'የGoogle ኢሜይል ተዘምኗል።', 'Staff Google email updated.'));
+    } catch (err) {
+      onStatusMessage((err as Error).message);
     }
   };
 
@@ -231,6 +254,48 @@ export function AdminSettingsTabs({
               onChange={(e) => setDraft({ ...draft, googleMapsUrl: e.target.value })}
               className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
             />
+          </div>
+          <div className="md:col-span-2 p-4 rounded-xl border border-[#DFD2BA] bg-[#F4ECE0] flex flex-col sm:flex-row items-start sm:items-center gap-4">
+            <img
+              src={draft.churchPhotoDataUrl || cathedralRealExterior}
+              alt="Cathedral View"
+              className="w-36 h-24 rounded-lg object-cover border border-[#C5933A] bg-white shrink-0"
+            />
+            <div className="flex-1 space-y-2">
+              <div className="text-xs font-semibold text-[#3D2314]">
+                {pickText(lang, 'የካቴድራሉ ኦሪጅናል ፎቶ (አማራጭ)', 'Original Cathedral Photograph (Optional)')}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-[#C5933A] bg-white text-xs text-[#5C1616] font-semibold cursor-pointer hover:bg-[#FAF6EE]">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{pickText(lang, 'ኦሪጅናል ፎቶ ይጫኑ (≤ 5 MB)', 'Upload Original Photo (≤ 5 MB)')}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={async (ev) => {
+                      const f = ev.target.files?.[0];
+                      if (!f) return;
+                      try {
+                        const dataUrl = await compressImageFileToDataUrl(f, 960);
+                        setDraft({ ...draft, churchPhotoDataUrl: dataUrl });
+                      } catch (err) {
+                        onStatusMessage((err as Error).message);
+                      }
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                {draft.churchPhotoDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, churchPhotoDataUrl: '' })}
+                    className="px-2.5 py-1.5 text-xs text-[#5C1616] border border-[#DFD2BA] bg-white rounded-lg cursor-pointer"
+                  >
+                    {pickText(lang, 'ወደ ዋናው ንድፍ መልስ', 'Reset to Architectural View')}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -420,25 +485,42 @@ export function AdminSettingsTabs({
             <option value="admin">Admin (Full Sunday School)</option>
           </select>
           <input
+            type="email"
+            value={newEmail}
+            onChange={(e) => setNewEmail(e.target.value)}
+            placeholder={pickText(lang, 'Google ኢሜይል (ለGoogle መግቢያ አማራጭ)', 'Google Email (optional, for Google Sign-In)')}
+            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <input
             type="text"
             value={newTelegramId}
             onChange={(e) => setNewTelegramId(e.target.value)}
             placeholder="Telegram User ID (optional, for bot admin recognition)"
             className="px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
           />
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            placeholder={pickText(lang, 'የይለፍ ቃል (ቢያንስ 8 ፊደል)', 'Password (min 8 chars)')}
-            className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-          />
+          <div className="relative">
+            <input
+              type={showNewPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder={pickText(lang, 'የይለፍ ቃል (ቢያንስ 8 ፊደል)', 'Password (min 8 chars)')}
+              className="w-full pl-3 pr-9 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowNewPassword((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6D4422] hover:text-[#5C1616] cursor-pointer"
+              aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+            >
+              {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
           <button
             type="submit"
             disabled={creatingUser}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer"
+            className="md:col-span-3 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{pickText(lang, 'መለያ ፍጠር', 'Create Staff Account')}</span>
@@ -474,6 +556,7 @@ export function AdminSettingsTabs({
                 <th className="py-2 pr-3">Username</th>
                 <th className="py-2 pr-3">Full Name</th>
                 <th className="py-2 pr-3">Role</th>
+                <th className="py-2 pr-3">Google Email</th>
                 <th className="py-2 pr-3">Departments</th>
                 <th className="py-2 pr-3">Telegram ID</th>
                 <th className="py-2 text-right">Actions</th>
@@ -485,6 +568,47 @@ export function AdminSettingsTabs({
                   <td className="py-2.5 pr-3 font-mono-tabular font-semibold">{u.username}</td>
                   <td className="py-2.5 pr-3">{u.fullName}</td>
                   <td className="py-2.5 pr-3 font-semibold text-[#5C1616]">{u.role}</td>
+                  <td className="py-2.5 pr-3">
+                    {editingEmailId === u.id ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="email"
+                          value={editingEmailValue}
+                          onChange={(e) => setEditingEmailValue(e.target.value)}
+                          placeholder="staff@gmail.com"
+                          className="px-2 py-1 text-xs rounded border border-[#C5933A] bg-white w-44"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveStaffEmail(u)}
+                          className="px-2 py-1 text-[11px] bg-[#5C1616] text-white rounded cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingEmailId(null)}
+                          className="px-1.5 py-1 text-[11px] border border-[#DFD2BA] rounded cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-tabular">{u.email || '—'}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingEmailId(u.id);
+                            setEditingEmailValue(u.email || '');
+                          }}
+                          className="text-[11px] text-[#5C1616] hover:underline cursor-pointer"
+                        >
+                          {u.email ? 'Edit' : 'Set Email'}
+                        </button>
+                      </div>
+                    )}
+                  </td>
                   <td className="py-2.5 pr-3 font-mono-tabular">{u.departments.join(', ')}</td>
                   <td className="py-2.5 pr-3 font-mono-tabular">{u.telegramId || '—'}</td>
                   <td className="py-2.5 text-right space-x-2">

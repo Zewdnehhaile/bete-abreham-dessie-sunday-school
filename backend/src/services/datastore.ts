@@ -12,6 +12,10 @@ import {
   SupportTicket,
 } from '../types.js';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../config/defaults.js';
+import { realtimeBus } from './realtimeBus.js';
+
+let cachedPublicConfig: { value: PublicSiteConfig; expiresAt: number } | null = null;
+let cachedApprovedAlumni: { value: AlumniMemory[]; expiresAt: number } | null = null;
 
 export interface StoredAdminUser extends AdminUser {
   passwordHash?: string;
@@ -99,6 +103,9 @@ export function getDatastoreMode(): 'firestore' | 'memory' {
 }
 
 export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
+  if (cachedPublicConfig && cachedPublicConfig.expiresAt > Date.now()) {
+    return cachedPublicConfig.value;
+  }
   const db = initFirestoreIfConfigured();
   if (db) {
     const snap = await db.collection('public_config').doc('site_settings').get();
@@ -107,9 +114,12 @@ export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
         ...DEFAULT_PUBLIC_SITE_CONFIG,
         updatedAt: new Date().toISOString(),
       });
+      cachedPublicConfig = { value: DEFAULT_PUBLIC_SITE_CONFIG, expiresAt: Date.now() + 8000 };
       return DEFAULT_PUBLIC_SITE_CONFIG;
     }
-    return { ...DEFAULT_PUBLIC_SITE_CONFIG, ...(snap.data() as Partial<PublicSiteConfig>) };
+    const merged = { ...DEFAULT_PUBLIC_SITE_CONFIG, ...(snap.data() as Partial<PublicSiteConfig>) };
+    cachedPublicConfig = { value: merged, expiresAt: Date.now() + 8000 };
+    return merged;
   }
 
   const existing = memoryStore.publicConfig.get('site_settings') as PublicSiteConfig | undefined;
@@ -125,17 +135,23 @@ export async function savePublicSiteConfig(config: PublicSiteConfig): Promise<Pu
     ...config,
     updatedAt: new Date().toISOString(),
   };
+  cachedPublicConfig = { value: payload, expiresAt: Date.now() + 8000 };
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('public_config').doc('site_settings').set(payload, { merge: false });
+    realtimeBus.publish('config');
     return payload;
   }
   memoryStore.publicConfig.set('site_settings', payload as unknown as Record<string, unknown>);
+  realtimeBus.publish('config');
   return payload;
 }
 
 // ---------- Alumni Memory Wall ----------
 export async function listAlumniMemories(onlyApproved: boolean): Promise<AlumniMemory[]> {
+  if (onlyApproved && cachedApprovedAlumni && cachedApprovedAlumni.expiresAt > Date.now()) {
+    return cachedApprovedAlumni.value;
+  }
   const db = initFirestoreIfConfigured();
   if (db) {
     let queryRef: FirebaseFirestore.Query = db.collection('alumni_memories');
@@ -143,8 +159,13 @@ export async function listAlumniMemories(onlyApproved: boolean): Promise<AlumniM
       queryRef = queryRef.where('status', '==', 'approved');
     }
     const snap = await queryRef.get();
-    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AlumniMemory, 'id'>) }));
-    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AlumniMemory, 'id'>) }))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if (onlyApproved) {
+      cachedApprovedAlumni = { value: items, expiresAt: Date.now() + 8000 };
+    }
+    return items;
   }
 
   const all = Array.from(memoryStore.alumniMemories.values());
@@ -160,12 +181,15 @@ export async function createAlumniMemory(input: Omit<AlumniMemory, 'id' | 'statu
     status: 'pending',
     createdAt: new Date().toISOString(),
   };
+  cachedApprovedAlumni = null;
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('alumni_memories').doc(id).set(record);
+    realtimeBus.publish('alumni');
     return record;
   }
   memoryStore.alumniMemories.set(id, record);
+  realtimeBus.publish('alumni');
   return record;
 }
 
@@ -174,6 +198,7 @@ export async function updateAlumniMemoryStatus(
   status: 'approved' | 'rejected' | 'pending',
   reviewedBy: string
 ): Promise<AlumniMemory | null> {
+  cachedApprovedAlumni = null;
   const db = initFirestoreIfConfigured();
   if (db) {
     const ref = db.collection('alumni_memories').doc(id);
@@ -181,6 +206,7 @@ export async function updateAlumniMemoryStatus(
     if (!snap.exists) return null;
     const patch = { status, reviewedBy, reviewedAt: new Date().toISOString() };
     await ref.update(patch);
+    realtimeBus.publish('alumni');
     return { ...(snap.data() as AlumniMemory), ...patch, id };
   }
   const existing = memoryStore.alumniMemories.get(id);
@@ -192,19 +218,24 @@ export async function updateAlumniMemoryStatus(
     reviewedAt: new Date().toISOString(),
   };
   memoryStore.alumniMemories.set(id, updated);
+  realtimeBus.publish('alumni');
   return updated;
 }
 
 export async function deleteAlumniMemory(id: string): Promise<boolean> {
+  cachedApprovedAlumni = null;
   const db = initFirestoreIfConfigured();
   if (db) {
     const ref = db.collection('alumni_memories').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return false;
     await ref.delete();
+    realtimeBus.publish('alumni');
     return true;
   }
-  return memoryStore.alumniMemories.delete(id);
+  const ok = memoryStore.alumniMemories.delete(id);
+  if (ok) realtimeBus.publish('alumni');
+  return ok;
 }
 
 // ---------- Students ----------
@@ -290,9 +321,11 @@ export async function createStudent(
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('students').doc(id).set(record);
+    realtimeBus.publish('students');
     return record;
   }
   memoryStore.students.set(id, record);
+  realtimeBus.publish('students');
   return record;
 }
 
@@ -305,12 +338,14 @@ export async function updateStudent(id: string, patch: Partial<StudentRecord>): 
     if (!snap.exists) return null;
     await ref.update(nextPatch);
     const updatedSnap = await ref.get();
+    realtimeBus.publish('students');
     return { id: updatedSnap.id, ...(updatedSnap.data() as Omit<StudentRecord, 'id'>) };
   }
   const existing = memoryStore.students.get(id);
   if (!existing) return null;
   const updated: StudentRecord = { ...existing, ...nextPatch, id };
   memoryStore.students.set(id, updated);
+  realtimeBus.publish('students');
   return updated;
 }
 
@@ -321,9 +356,12 @@ export async function deleteStudent(id: string): Promise<boolean> {
     const snap = await ref.get();
     if (!snap.exists) return false;
     await ref.delete();
+    realtimeBus.publish('students');
     return true;
   }
-  return memoryStore.students.delete(id);
+  const ok = memoryStore.students.delete(id);
+  if (ok) realtimeBus.publish('students');
+  return ok;
 }
 
 // ---------- Attendance ----------
@@ -357,9 +395,11 @@ export async function recordAttendance(input: Omit<AttendanceRecord, 'id' | 'cre
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('attendance').doc(id).set(record);
+    realtimeBus.publish('attendance');
     return record;
   }
   memoryStore.attendance.set(id, record);
+  realtimeBus.publish('attendance');
   return record;
 }
 
@@ -384,9 +424,11 @@ export async function createLesson(input: Omit<LessonItem, 'id' | 'createdAt'>):
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('lessons').doc(id).set(record);
+    realtimeBus.publish('lessons');
     return record;
   }
   memoryStore.lessons.set(id, record);
+  realtimeBus.publish('lessons');
   return record;
 }
 
@@ -397,9 +439,12 @@ export async function deleteLesson(id: string): Promise<boolean> {
     const snap = await ref.get();
     if (!snap.exists) return false;
     await ref.delete();
+    realtimeBus.publish('lessons');
     return true;
   }
-  return memoryStore.lessons.delete(id);
+  const ok = memoryStore.lessons.delete(id);
+  if (ok) realtimeBus.publish('lessons');
+  return ok;
 }
 
 // ---------- Support Tickets ----------
@@ -428,9 +473,11 @@ export async function createSupportTicket(
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('support_tickets').doc(id).set(record);
+    realtimeBus.publish('tickets');
     return record;
   }
   memoryStore.supportTickets.set(id, record);
+  realtimeBus.publish('tickets');
   return record;
 }
 
@@ -443,12 +490,14 @@ export async function updateSupportTicket(id: string, patch: Partial<SupportTick
     if (!snap.exists) return null;
     await ref.update(nextPatch);
     const updated = await ref.get();
+    realtimeBus.publish('tickets');
     return { id: updated.id, ...(updated.data() as Omit<SupportTicket, 'id'>) };
   }
   const existing = memoryStore.supportTickets.get(id);
   if (!existing) return null;
   const updated = { ...existing, ...nextPatch, id };
   memoryStore.supportTickets.set(id, updated);
+  realtimeBus.publish('tickets');
   return updated;
 }
 
@@ -466,6 +515,13 @@ export async function findAdminByUsername(username: string): Promise<StoredAdmin
   const target = username.trim().toLowerCase();
   const all = await listAdminUsers();
   return all.find((u) => u.username.trim().toLowerCase() === target) || null;
+}
+
+export async function findAdminByEmail(email: string): Promise<StoredAdminUser | null> {
+  const target = email.trim().toLowerCase();
+  if (!target) return null;
+  const all = await listAdminUsers();
+  return all.find((u) => (u.email || '').trim().toLowerCase() === target) || null;
 }
 
 export async function findAdminByTelegramId(telegramId: string): Promise<StoredAdminUser | null> {
@@ -488,9 +544,11 @@ export async function saveAdminUser(user: StoredAdminUser): Promise<StoredAdminU
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('admin_users').doc(user.id).set(user, { merge: false });
+    realtimeBus.publish('users');
     return user;
   }
   memoryStore.adminUsers.set(user.id, user);
+  realtimeBus.publish('users');
   return user;
 }
 
@@ -501,9 +559,12 @@ export async function deleteAdminUser(id: string): Promise<boolean> {
     const snap = await ref.get();
     if (!snap.exists) return false;
     await ref.delete();
+    realtimeBus.publish('users');
     return true;
   }
-  return memoryStore.adminUsers.delete(id);
+  const ok = memoryStore.adminUsers.delete(id);
+  if (ok) realtimeBus.publish('users');
+  return ok;
 }
 
 // ---------- Broadcast Logs ----------
@@ -523,9 +584,11 @@ export async function createBroadcastLog(input: Omit<BroadcastLog, 'id' | 'creat
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('broadcasts').doc(id).set(record);
+    realtimeBus.publish('broadcasts');
     return record;
   }
   memoryStore.broadcasts.set(id, record);
+  realtimeBus.publish('broadcasts');
   return record;
 }
 

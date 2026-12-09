@@ -102,3 +102,74 @@ export async function compressImageFileToDataUrl(file: File, maxDimension = 640)
     URL.revokeObjectURL(imageUrl);
   }
 }
+
+export function subscribeSse(
+  path: string,
+  onEvent: (payload: { topic: string; timestamp?: number }) => void
+): () => void {
+  let closed = false;
+  let controller: AbortController | null = null;
+  let retryTimer: number | null = null;
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
+    const headers = new Headers();
+    headers.set('Accept', 'text/event-stream');
+    if (inMemoryAuthToken) {
+      headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+    }
+
+    try {
+      const res = await fetch(buildApiUrl(path), {
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`SSE HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const chunk of parts) {
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('data:')) {
+              const raw = line.slice(5).trim();
+              if (!raw) continue;
+              try {
+                const parsed = JSON.parse(raw) as { topic: string; timestamp?: number };
+                onEvent(parsed);
+              } catch {
+                // Ignore malformed keepalive frames
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Reconnect on network blip unless closed
+    }
+
+    if (!closed) {
+      retryTimer = window.setTimeout(connect, 3500);
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    controller?.abort();
+  };
+}
+

@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import {
   clearSessionCookie,
   requireAuth,
@@ -7,6 +9,7 @@ import {
 } from '../middleware/auth.js';
 import {
   consumePortalCode,
+  findAdminByEmail,
   findAdminByUsername,
   findStudentsByTelegramId,
   saveAdminUser,
@@ -159,6 +162,96 @@ router.post('/admin/login', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/admin/google', async (req, res) => {
+  try {
+    const { idToken } = req.body || {};
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+      res.status(400).json({ error: 'Google ID token is required.' });
+      return;
+    }
+
+    if (getApps().length === 0) {
+      initializeApp({ projectId: 'bete-abreham-dessie' });
+    }
+
+    const decoded = await getAuth().verifyIdToken(idToken.trim());
+    const verifiedEmail = decoded.email?.trim().toLowerCase();
+    if (!verifiedEmail || !decoded.email_verified) {
+      res.status(401).json({ error: 'Verified Google email address is required.' });
+      return;
+    }
+
+    let account = await findAdminByEmail(verifiedEmail);
+
+    // Optional server-configured Super Admin email for Zewdneh
+    if (!account) {
+      const envSuperEmail = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+      if (envSuperEmail && constantTimeEqualString(verifiedEmail, envSuperEmail)) {
+        const storedZewdneh = await findAdminByUsername('Zewdneh');
+        if (storedZewdneh && !storedZewdneh.active) {
+          res.status(403).json({ error: 'Staff account is disabled.' });
+          return;
+        }
+        const sub = storedZewdneh?.id || 'zewdneh_env';
+        const token = signSessionToken({
+          sub,
+          username: 'Zewdneh',
+          fullName: storedZewdneh?.fullName || 'Zewdneh',
+          role: 'super_admin',
+          departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+          telegramId: storedZewdneh?.telegramId,
+        });
+        setSessionCookie(res, req, token);
+        res.json({
+          token,
+          user: {
+            sub,
+            username: 'Zewdneh',
+            fullName: storedZewdneh?.fullName || 'Zewdneh',
+            role: 'super_admin',
+            departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+          },
+        });
+        return;
+      }
+    }
+
+    if (!account) {
+      res.status(403).json({
+        error:
+          'No pre-created staff account matches this Google email. Only accounts created in advance by the Super Admin can sign in.',
+      });
+      return;
+    }
+    if (!account.active) {
+      res.status(403).json({ error: 'This staff account is currently disabled.' });
+      return;
+    }
+
+    const token = signSessionToken({
+      sub: account.id,
+      username: account.username,
+      fullName: account.fullName,
+      role: account.role,
+      departments: account.departments,
+      telegramId: account.telegramId,
+    });
+    setSessionCookie(res, req, token);
+    res.json({
+      token,
+      user: {
+        sub: account.id,
+        username: account.username,
+        fullName: account.fullName,
+        role: account.role,
+        departments: account.departments,
+      },
+    });
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message || 'Google sign-in verification failed.' });
   }
 });
 

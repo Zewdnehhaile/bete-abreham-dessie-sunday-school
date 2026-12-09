@@ -3,7 +3,9 @@ import {
   Bot,
   InlineKeyboardButton,
   InputFile,
+  KeyboardButton,
   Message,
+  ReplyKeyboardMarkup,
 } from 'node-telegram-bot-api/node';
 import { DEPARTMENTS, DepartmentCode, StudentEditableFields, StudentRecord } from '../types.js';
 import { MAX_PHOTO_BYTES } from '../utils/crypto.js';
@@ -11,7 +13,6 @@ import {
   BotWizardSession,
   createStudent,
   createSupportTicket,
-  deleteBotSession,
   findAdminByTelegramId,
   findStudentByVerifiedPhone,
   findStudentsByTelegramId,
@@ -42,6 +43,32 @@ const EDITABLE_FIELD_KEYS: Array<{ key: keyof StudentEditableFields; am: string;
   { key: 'photoDataUrl', am: 'ፎቶ', en: 'Student Photo' },
 ];
 
+const MENU_LABELS = {
+  REGISTER: { am: '📝 አዲስ ምዝገባ', en: '📝 New Registration' },
+  STATUS: { am: '🔍 ሁኔታ ፈትሽ', en: '🔍 Check Status' },
+  IDCARD: { am: '🪪 PNG መታወቂያ', en: '🪪 Download ID Card' },
+  EDIT: { am: '✏️ መረጃ አስተካክል', en: '✏️ Edit Profile' },
+  PORTAL_CODE: { am: '🔐 የወላጅ ፖርታል ኮድ', en: '🔐 Parent Portal Code' },
+  SUPPORT: { am: '💬 ፈቃድ / ጥያቄ', en: '💬 Leave / Support' },
+  TOGGLE_LANG: { am: '🌐 English', en: '🌐 አማርኛ' },
+  HOME_MENU: { am: '🏠 ዋና ማውጫ', en: '🏠 Main Menu' },
+  ADMIN_STATS: { am: '🛡️ የአስተዳዳሪ ማጠቃለያ', en: '🛡️ Admin Summary' },
+  CANCEL: { am: '❌ ሰርዝ / ወደ ማውጫ ተመለስ', en: '❌ Cancel / Main Menu' },
+} as const;
+
+type MenuActionKey = keyof typeof MENU_LABELS;
+
+function matchMenuAction(text: string): MenuActionKey | null {
+  const normalized = text.trim();
+  for (const key of Object.keys(MENU_LABELS) as MenuActionKey[]) {
+    const pair = MENU_LABELS[key];
+    if (normalized === pair.am || normalized === pair.en) {
+      return key;
+    }
+  }
+  return null;
+}
+
 export function isTelegramBotActive(): boolean {
   return Boolean(botInstance);
 }
@@ -61,6 +88,51 @@ export async function sendTelegramMessage(
   }
 }
 
+function t(lang: 'am' | 'en', am: string, en: string): string {
+  return lang === 'am' ? am : en;
+}
+
+function mainReplyMarkup(lang: 'am' | 'en', isAdmin: boolean): ReplyKeyboardMarkup {
+  const rows: KeyboardButton[][] = [
+    [
+      { text: t(lang, MENU_LABELS.REGISTER.am, MENU_LABELS.REGISTER.en) },
+      { text: t(lang, MENU_LABELS.STATUS.am, MENU_LABELS.STATUS.en) },
+    ],
+    [
+      { text: t(lang, MENU_LABELS.IDCARD.am, MENU_LABELS.IDCARD.en) },
+      { text: t(lang, MENU_LABELS.EDIT.am, MENU_LABELS.EDIT.en) },
+    ],
+    [
+      { text: t(lang, MENU_LABELS.PORTAL_CODE.am, MENU_LABELS.PORTAL_CODE.en) },
+      { text: t(lang, MENU_LABELS.SUPPORT.am, MENU_LABELS.SUPPORT.en) },
+    ],
+    isAdmin
+      ? [
+          { text: t(lang, MENU_LABELS.TOGGLE_LANG.am, MENU_LABELS.TOGGLE_LANG.en) },
+          { text: t(lang, MENU_LABELS.ADMIN_STATS.am, MENU_LABELS.ADMIN_STATS.en) },
+        ]
+      : [
+          { text: t(lang, MENU_LABELS.TOGGLE_LANG.am, MENU_LABELS.TOGGLE_LANG.en) },
+          { text: t(lang, MENU_LABELS.HOME_MENU.am, MENU_LABELS.HOME_MENU.en) },
+        ],
+  ];
+
+  return {
+    keyboard: rows,
+    resize_keyboard: true,
+    is_persistent: true,
+    input_field_placeholder: t(lang, 'ከታች ካለው ማውጫ አገልግሎት ይምረጡ...', 'Choose an action from the menu below...'),
+  };
+}
+
+function cancelOnlyReplyMarkup(lang: 'am' | 'en'): ReplyKeyboardMarkup {
+  return {
+    keyboard: [[{ text: t(lang, MENU_LABELS.CANCEL.am, MENU_LABELS.CANCEL.en) }]],
+    resize_keyboard: true,
+    is_persistent: true,
+  };
+}
+
 async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
   try {
     for (const lang of ['', 'am', 'en']) {
@@ -68,8 +140,18 @@ async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
         .setMyDescription({
           description:
             lang === 'am'
-              ? 'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት — ፶ኛ ዓመት ኢዮቤልዩ የምዝገባ እና የመታወቂያ ቦት።'
-              : 'Dessie Debre Betel Cathedral Bete Abreham Sunday School — 50th Jubilee Registration & ID Bot.',
+              ? 'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት — የውስጥ አባላት ምዝገባ፣ መታወቂያ እና አገልግሎት ቦት።'
+              : 'Dessie Debre Betel Cathedral Bete Abreham Sunday School — Internal Member Registration, ID Card & Office Services Bot.',
+          language_code: lang || undefined,
+        })
+        .catch(() => undefined);
+
+      await bot.api
+        .setMyShortDescription({
+          short_description:
+            lang === 'am'
+              ? 'የቤተ አብርሃም ሰንበት ት/ቤት የውስጥ አባላት ምዝገባና መታወቂያ ቦት'
+              : 'Bete Abreham Sunday School Internal Member & ID Bot',
           language_code: lang || undefined,
         })
         .catch(() => undefined);
@@ -83,16 +165,23 @@ async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
 
     await bot.api.setMyCommands({
       commands: [
-        { command: 'start', description: 'Start / ጀምር' },
-        { command: 'register', description: 'Register Student / ምዝገባ' },
+        { command: 'start', description: 'Main Menu / ዋና ማውጫ' },
+        { command: 'register', description: 'Internal Registration / አዲስ ምዝገባ' },
         { command: 'status', description: 'Check Status / ሁኔታ ፈትሽ' },
         { command: 'idcard', description: 'Download PNG ID Card / መታወቂያ አውርድ' },
         { command: 'edit', description: 'Edit Profile / መረጃ አስተካክል' },
-        { command: 'portal_code', description: 'Parent Portal Code / የወላጅ ኮድ' },
-        { command: 'support', description: 'Leave or Inquiry / ጥያቄ እና ፈቃድ' },
+        { command: 'portal_code', description: 'Family Portal Code / የወላጅ ኮድ' },
+        { command: 'support', description: 'Leave or Inquiry / ፈቃድ እና ጥያቄ' },
         { command: 'lang', description: 'Switch Amharic / English' },
+        { command: 'cancel', description: 'Cancel Current Step / ሰርዝ' },
       ],
     });
+
+    await bot.api
+      .setChatMenuButton({
+        menu_button: { type: 'commands' },
+      })
+      .catch(() => undefined);
   } catch (err) {
     console.warn('[telegram] Startup description cleanup warning:', (err as Error).message);
   }
@@ -113,35 +202,15 @@ async function getOrInitSession(chatId: string): Promise<BotWizardSession> {
   return fresh;
 }
 
-function t(lang: 'am' | 'en', am: string, en: string): string {
-  return lang === 'am' ? am : en;
-}
-
-function mainMenuInline(lang: 'am' | 'en', isAdmin: boolean): InlineKeyboardButton[][] {
-  const rows: InlineKeyboardButton[][] = [
-    [
-      {
-        text: t(lang, '📝 አዲስ ምዝገባ (10 ደረጃዎች)', '📝 New Registration (10 Steps)'),
-        callback_data: 'menu:register',
-      },
-    ],
-    [
-      { text: t(lang, '🔍 ሁኔታ ፈትሽ', '🔍 Check Status'), callback_data: 'menu:status' },
-      { text: t(lang, '🪪 PNG መታወቂያ', '🪪 Download ID Card'), callback_data: 'menu:idcard' },
-    ],
-    [
-      { text: t(lang, '✏️ መረጃ አስተካክል', '✏️ Edit Profile'), callback_data: 'menu:edit' },
-      { text: t(lang, '💬 ፈቃድ / ጥያቄ', '💬 Support / Leave'), callback_data: 'menu:support' },
-    ],
-    [
-      { text: t(lang, '🔐 የወላጅ ፖርታል ኮድ', '🔐 Parent Portal Code'), callback_data: 'menu:portal_code' },
-      { text: lang === 'am' ? '🌐 Switch to English' : '🌐 ወደ አማርኛ ቀይር', callback_data: 'menu:toggle_lang' },
-    ],
-  ];
-  if (isAdmin) {
-    rows.push([{ text: t(lang, '🛡️ የአስተዳዳሪ ማጠቃለያ', '🛡️ Admin Summary'), callback_data: 'menu:admin_stats' }]);
-  }
-  return rows;
+async function resetSessionToIdle(session: BotWizardSession): Promise<BotWizardSession> {
+  session.flow = 'idle';
+  session.step = 0;
+  session.data = {};
+  session.editStudentId = undefined;
+  session.editField = undefined;
+  session.updatedAt = new Date().toISOString();
+  await saveBotSession(session);
+  return session;
 }
 
 function departmentInlineKeyboard(prefix: string, lang: 'am' | 'en'): InlineKeyboardButton[][] {
@@ -219,6 +288,11 @@ export function startTelegramBot(): void {
   clearStaleBotDescriptions(bot);
   console.log('[telegram] @BeteAbrehamRegistrationBot polling started.');
 
+  const getIsAdmin = async (telegramId: string): Promise<boolean> => {
+    const adminUser = await findAdminByTelegramId(telegramId);
+    return Boolean(adminUser);
+  };
+
   const sendMainMenu = async (chatId: number, telegramId: string, lang: 'am' | 'en') => {
     const adminUser = await findAdminByTelegramId(telegramId);
     const adminBanner = adminUser
@@ -231,14 +305,14 @@ export function startTelegramBot(): void {
 
     const text = t(
       lang,
-      `ሰላም! ወደ የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት ቦት እንኳን በደህና መጡ።\n፶ኛ ዓመት ወርቃማ ኢዮቤልዩ (1969–2019 ዓ.ም)${adminBanner}`,
-      `Welcome to Dessie Debre Betel Cathedral — Bete Abreham Sunday School Bot.\n50th Golden Jubilee (1969–2019 E.C.)${adminBanner}`
+      `ሰላም! ወደ የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት የውስጥ አባላት አገልግሎት ቦት እንኳን በደህና መጡ።\nከታች ካለው ቋሚ ማውጫ (Menu Bar) የሚፈልጉትን አገልግሎት ይምረጡ፦${adminBanner}`,
+      `Welcome to Dessie Debre Betel Cathedral — Bete Abreham Sunday School Internal Member Services Bot.\nSelect an option from the persistent bottom menu bar:${adminBanner}`
     );
 
     await bot.api.sendMessage({
       chat_id: chatId,
       text,
-      reply_markup: { inline_keyboard: mainMenuInline(lang, Boolean(adminUser)) },
+      reply_markup: mainReplyMarkup(lang, Boolean(adminUser)),
     });
   };
 
@@ -248,14 +322,19 @@ export function startTelegramBot(): void {
       case 1:
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(l, '1/10 — ሙሉ ስምዎን (ከነአያት) ያስገቡ፦', '1/10 — Enter your Full Name:'),
-          reply_markup: { remove_keyboard: true },
+          text: t(
+            l,
+            '📝 የሰንበት ት/ቤት የውስጥ አባላት ምዝገባ\n1/10 — ሙሉ ስምዎን (ከነአያት) ያስገቡ፦',
+            '📝 Sunday School Internal Member Registration\n1/10 — Enter your Full Name:'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 2:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(l, '2/10 — የክርስትና ስምዎን ያስገቡ፦', '2/10 — Enter your Baptismal Name:'),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 3:
@@ -276,12 +355,14 @@ export function startTelegramBot(): void {
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(l, '4/10 — ዕድሜዎን በቁጥር ያስገቡ (4–99)፦', '4/10 — Enter your Age (4–99):'),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 5:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(l, '5/10 — የትምህርት ደረጃዎን ያስገቡ (ለምሳሌ 8ኛ ክፍል፣ ዲግሪ)፦', '5/10 — Enter your Education Level:'),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 6:
@@ -293,9 +374,12 @@ export function startTelegramBot(): void {
             '6/10 — Tap the button below to share your verified Telegram phone number (typed numbers are not accepted):'
           ),
           reply_markup: {
-            keyboard: [[{ text: t(l, '📱 ስልክ ቁጥሬን አጋራ / Share Contact', '📱 Share Verified Phone'), request_contact: true }]],
+            keyboard: [
+              [{ text: t(l, '📱 ስልክ ቁጥሬን አጋራ / Share Contact', '📱 Share Verified Phone'), request_contact: true }],
+              [{ text: t(l, MENU_LABELS.CANCEL.am, MENU_LABELS.CANCEL.en) }],
+            ],
             resize_keyboard: true,
-            one_time_keyboard: true,
+            is_persistent: true,
           },
         });
         break;
@@ -314,6 +398,7 @@ export function startTelegramBot(): void {
             '8/10 — ሥራ / የሙያ ሁኔታ ያስገቡ (ለምሳሌ ተማሪ፣ መምህር፣ ነጋዴ)፦',
             '8/10 — Enter your Occupation (e.g., Student, Teacher):'
           ),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 9:
@@ -324,6 +409,7 @@ export function startTelegramBot(): void {
             '9/10 — የአደጋ ጊዜ ተጠሪ ስም እና ስልክ ቁጥር ያስገቡ፦',
             '9/10 — Enter Emergency Contact Name & Phone Number:'
           ),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 10:
@@ -334,6 +420,7 @@ export function startTelegramBot(): void {
             '10/10 — የመታወቂያ ፎቶዎን ይላኩ (ግዴታ ነው፣ ከ5 MB ያልበለጠ JPG/PNG)፦',
             '10/10 — Send your Student ID Photo (MANDATORY, <= 5 MB JPG/PNG):'
           ),
+          reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
     }
@@ -345,6 +432,7 @@ export function startTelegramBot(): void {
     action: 'status' | 'idcard' | 'edit' | 'portal_code',
     lang: 'am' | 'en'
   ) => {
+    const isAdmin = await getIsAdmin(telegramId);
     const matches = await resolveVerifiedStudents(telegramId);
     if (matches.length === 0) {
       const session = await getOrInitSession(String(chatId));
@@ -360,9 +448,12 @@ export function startTelegramBot(): void {
           'Your Telegram ID is not yet linked to a student record. For privacy, plain-text phone lookup is disabled. Please tap the button below to verify ownership via Telegram Contact:'
         ),
         reply_markup: {
-          keyboard: [[{ text: t(lang, '📱 ስልኬን አረጋግጥ / Verify My Phone', '📱 Verify My Phone'), request_contact: true }]],
+          keyboard: [
+            [{ text: t(lang, '📱 ስልኬን አረጋግጥ / Verify My Phone', '📱 Verify My Phone'), request_contact: true }],
+            [{ text: t(lang, MENU_LABELS.CANCEL.am, MENU_LABELS.CANCEL.en) }],
+          ],
           resize_keyboard: true,
-          one_time_keyboard: true,
+          is_persistent: true,
         },
       });
       return;
@@ -378,6 +469,7 @@ export function startTelegramBot(): void {
           `📋 የምዝገባ ሁኔታ\nስም: ${student.fullName}\nመለያ ቁጥር: ${student.idNumber}\nክፍል: ${dept?.nameAm || student.department}\nሁኔታ: ${student.status.toUpperCase()}\nየለውጥ ጥያቄ: ${student.editStatus === 'pending' ? 'በመጠባበቅ ላይ (Pending)' : 'የለም'}`,
           `📋 Registration Status\nName: ${student.fullName}\nID Number: ${student.idNumber}\nDepartment: ${dept?.nameEn || student.department}\nStatus: ${student.status.toUpperCase()}\nEdit Request: ${student.editStatus === 'pending' ? 'Pending Approval' : 'None'}`
         ),
+        reply_markup: mainReplyMarkup(lang, isAdmin),
       });
       return;
     }
@@ -391,12 +483,14 @@ export function startTelegramBot(): void {
             `መታወቂያዎ ገና አልጸደቀም (ሁኔታ: ${student.status})። አስተዳዳሪዎች ሲያጸድቁት ማውረድ ይችላሉ።`,
             `Your registration status is "${student.status}". PNG ID Cards are issued once approved by Sunday School admins.`
           ),
+          reply_markup: mainReplyMarkup(lang, isAdmin),
         });
         return;
       }
       await bot.api.sendMessage({
         chat_id: chatId,
         text: t(lang, '🪪 PNG መታወቂያ በማዘጋጀት ላይ...', '🪪 Generating your PNG ID Card...'),
+        reply_markup: mainReplyMarkup(lang, isAdmin),
       });
       const pngBuffer = await generateStudentIdCardPng(student, 'combined');
       await bot.api.sendPhoto({
@@ -406,6 +500,7 @@ export function startTelegramBot(): void {
           contentType: 'image/png',
         }),
         caption: `${student.fullName} · ${student.idNumber}`,
+        reply_markup: mainReplyMarkup(lang, isAdmin),
       });
       return;
     }
@@ -419,6 +514,7 @@ export function startTelegramBot(): void {
             'የወላጅ/ተማሪ ፖርታል ኮድ የሚሰጠው ምዝገባዎ ከጸደቀ በኋላ ነው።',
             'Portal verification codes are available once your student registration is approved.'
           ),
+          reply_markup: mainReplyMarkup(lang, isAdmin),
         });
         return;
       }
@@ -436,6 +532,7 @@ export function startTelegramBot(): void {
           `🔐 የወላጅ ፖርታል የአንድ ጊዜ ኮድ (ለ5 ደቂቃ ያገለግላል)፦\n\n${code}\n\nይህን ኮድ ለማንም አያጋሩ።`,
           `🔐 One-Time Parent Portal Login Code (valid 5 minutes):\n\n${code}\n\nKeep this code private.`
         ),
+        reply_markup: mainReplyMarkup(lang, isAdmin),
       });
       return;
     }
@@ -461,54 +558,64 @@ export function startTelegramBot(): void {
     }
   };
 
-  bot.on('callback_query', async (ctx) => {
-    const query = ctx.callbackQuery;
-    if (!query) return;
-    const chatId = query.message?.chat.id;
-    const telegramId = String(query.from.id);
-    const data = query.data || '';
-    if (!chatId) return;
+  const handleMenuAction = async (
+    actionKey: MenuActionKey,
+    chatId: number,
+    telegramId: string,
+    username: string,
+    session: BotWizardSession
+  ) => {
+    const isAdmin = await getIsAdmin(telegramId);
 
-    await ctx.answerCallbackQuery().catch(() => undefined);
-    const session = await getOrInitSession(String(chatId));
-
-    if (data === 'menu:toggle_lang') {
-      session.lang = session.lang === 'am' ? 'en' : 'am';
-      await saveBotSession(session);
+    if (actionKey === 'CANCEL' || actionKey === 'HOME_MENU') {
+      await resetSessionToIdle(session);
       await sendMainMenu(chatId, telegramId, session.lang);
       return;
     }
 
-    if (data === 'menu:register') {
+    if (actionKey === 'TOGGLE_LANG') {
+      session.lang = session.lang === 'am' ? 'en' : 'am';
+      await resetSessionToIdle(session);
+      await sendMainMenu(chatId, telegramId, session.lang);
+      return;
+    }
+
+    if (actionKey === 'REGISTER') {
       session.flow = 'register';
       session.step = 1;
-      session.data = { telegramUsername: query.from.username || '' };
+      session.data = { telegramUsername: username };
+      session.editStudentId = undefined;
+      session.editField = undefined;
       await saveBotSession(session);
       await promptRegistrationStep(chatId, session);
       return;
     }
 
-    if (data === 'menu:status') {
+    if (actionKey === 'STATUS') {
+      await resetSessionToIdle(session);
       await handleVerifiedAction(chatId, telegramId, 'status', session.lang);
       return;
     }
 
-    if (data === 'menu:idcard') {
+    if (actionKey === 'IDCARD') {
+      await resetSessionToIdle(session);
       await handleVerifiedAction(chatId, telegramId, 'idcard', session.lang);
       return;
     }
 
-    if (data === 'menu:edit') {
+    if (actionKey === 'EDIT') {
+      await resetSessionToIdle(session);
       await handleVerifiedAction(chatId, telegramId, 'edit', session.lang);
       return;
     }
 
-    if (data === 'menu:portal_code') {
+    if (actionKey === 'PORTAL_CODE') {
+      await resetSessionToIdle(session);
       await handleVerifiedAction(chatId, telegramId, 'portal_code', session.lang);
       return;
     }
 
-    if (data === 'menu:support') {
+    if (actionKey === 'SUPPORT') {
       session.flow = 'support';
       session.step = 1;
       session.data = {};
@@ -520,13 +627,22 @@ export function startTelegramBot(): void {
           '💬 የፈቃድ ጥያቄዎን ወይም መልዕክትዎን ይጻፉ፦',
           '💬 Write your leave request or inquiry for the Sunday School office:'
         ),
+        reply_markup: cancelOnlyReplyMarkup(session.lang),
       });
       return;
     }
 
-    if (data === 'menu:admin_stats') {
+    if (actionKey === 'ADMIN_STATS') {
+      await resetSessionToIdle(session);
       const adminUser = await findAdminByTelegramId(telegramId);
-      if (!adminUser) return;
+      if (!adminUser) {
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(session.lang, 'ይህ አገልግሎት ለአስተዳዳሪዎች ብቻ ነው።', 'This command is restricted to verified staff.'),
+          reply_markup: mainReplyMarkup(session.lang, false),
+        });
+        return;
+      }
       const [students, alumni] = await Promise.all([listStudents(), listAlumniMemories(false)]);
       const pendingReg = students.filter((s) => s.status === 'pending').length;
       const pendingEdits = students.filter((s) => s.editStatus === 'pending').length;
@@ -534,8 +650,54 @@ export function startTelegramBot(): void {
       const pendingAlumni = alumni.filter((a) => a.status === 'pending').length;
       await bot.api.sendMessage({
         chat_id: chatId,
-        text: `🛡️ Admin Summary (${adminUser.fullName})\n• Approved Students: ${approved}\n• Pending Registrations: ${pendingReg}\n• Pending Profile Edits: ${pendingEdits}\n• Pending Alumni Memories: ${pendingAlumni}`,
+        text: `🛡️ Staff Summary (${adminUser.fullName})\n• Approved Members: ${approved}\n• Pending Registrations: ${pendingReg}\n• Pending Profile Edits: ${pendingEdits}\n• Pending Alumni Memories: ${pendingAlumni}`,
+        reply_markup: mainReplyMarkup(session.lang, isAdmin),
       });
+    }
+  };
+
+  bot.on('callback_query', async (ctx) => {
+    const query = ctx.callbackQuery;
+    if (!query) return;
+    const chatId = query.message?.chat.id;
+    const telegramId = String(query.from.id);
+    const data = query.data || '';
+    if (!chatId) return;
+
+    await ctx.answerCallbackQuery().catch(() => undefined);
+    try {
+      const session = await getOrInitSession(String(chatId));
+
+    if (data === 'menu:toggle_lang') {
+      await handleMenuAction('TOGGLE_LANG', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:register') {
+      await handleMenuAction('REGISTER', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:status') {
+      await handleMenuAction('STATUS', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:idcard') {
+      await handleMenuAction('IDCARD', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:edit') {
+      await handleMenuAction('EDIT', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:portal_code') {
+      await handleMenuAction('PORTAL_CODE', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:support') {
+      await handleMenuAction('SUPPORT', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
+    if (data === 'menu:admin_stats') {
+      await handleMenuAction('ADMIN_STATS', chatId, telegramId, query.from.username || '', session);
       return;
     }
 
@@ -594,21 +756,26 @@ export function startTelegramBot(): void {
           chat_id: chatId,
           text: t(session.lang, 'አዲሱን ስልክ ቁጥርዎን በቁልፉ ያጋሩ፦', 'Share your new verified phone via Telegram Contact button:'),
           reply_markup: {
-            keyboard: [[{ text: t(session.lang, '📱 ስልክ አጋራ', '📱 Share Contact'), request_contact: true }]],
+            keyboard: [
+              [{ text: t(session.lang, '📱 ስልክ አጋራ', '📱 Share Contact'), request_contact: true }],
+              [{ text: t(session.lang, MENU_LABELS.CANCEL.am, MENU_LABELS.CANCEL.en) }],
+            ],
             resize_keyboard: true,
-            one_time_keyboard: true,
+            is_persistent: true,
           },
         });
       } else if (fieldKey === 'photoDataUrl') {
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(session.lang, 'አዲሱን ፎቶዎን ይላኩ (<= 5 MB)፦', 'Send your new photo (<= 5 MB):'),
+          reply_markup: cancelOnlyReplyMarkup(session.lang),
         });
       } else {
         const meta = EDITABLE_FIELD_KEYS.find((f) => f.key === fieldKey);
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(session.lang, `አዲሱን ${meta?.am || fieldKey} ያስገቡ፦`, `Enter new value for ${meta?.en || fieldKey}:`),
+          reply_markup: cancelOnlyReplyMarkup(session.lang),
         });
       }
       return;
@@ -616,14 +783,19 @@ export function startTelegramBot(): void {
 
     if (data.startsWith('edit_gender:') && session.flow === 'edit' && session.editStudentId) {
       const gender = data.split(':')[1] === 'Female' ? 'Female' : 'Male';
-      await queueStudentPendingEdit(chatId, session, { gender }, bot);
+      const isAdmin = await getIsAdmin(telegramId);
+      await queueStudentPendingEdit(chatId, session, { gender }, bot, isAdmin);
       return;
     }
 
     if (data.startsWith('edit_dept:') && session.flow === 'edit' && session.editStudentId) {
       const dept = data.split(':')[1] as DepartmentCode;
       if (!VALID_DEPARTMENTS.includes(dept)) return;
-      await queueStudentPendingEdit(chatId, session, { department: dept }, bot);
+      const isAdmin = await getIsAdmin(telegramId);
+      await queueStudentPendingEdit(chatId, session, { department: dept }, bot, isAdmin);
+    }
+    } catch (err) {
+      console.error('[telegram] callback_query error:', (err as Error).message);
     }
   });
 
@@ -632,70 +804,57 @@ export function startTelegramBot(): void {
     if (!msg) return;
     const chatId = msg.chat.id;
     const telegramId = String(msg.from?.id || '');
+    const username = msg.from?.username || '';
     const text = (msg.text || '').trim();
     if (!telegramId) return;
 
+    try {
     const session = await getOrInitSession(String(chatId));
+    const isAdmin = await getIsAdmin(telegramId);
 
-    if (text === '/start') {
-      await deleteBotSession(String(chatId));
+    // Slash commands always override any active step
+    if (text === '/start' || text === '/menu' || text === '/cancel') {
+      await resetSessionToIdle(session);
       await sendMainMenu(chatId, telegramId, session.lang);
       return;
     }
     if (text === '/lang') {
-      session.lang = session.lang === 'am' ? 'en' : 'am';
-      await saveBotSession(session);
-      await sendMainMenu(chatId, telegramId, session.lang);
+      await handleMenuAction('TOGGLE_LANG', chatId, telegramId, username, session);
       return;
     }
     if (text === '/register') {
-      session.flow = 'register';
-      session.step = 1;
-      session.data = { telegramUsername: msg.from?.username || '' };
-      await saveBotSession(session);
-      await promptRegistrationStep(chatId, session);
+      await handleMenuAction('REGISTER', chatId, telegramId, username, session);
       return;
     }
     if (text === '/status') {
-      await handleVerifiedAction(chatId, telegramId, 'status', session.lang);
+      await handleMenuAction('STATUS', chatId, telegramId, username, session);
       return;
     }
     if (text === '/idcard') {
-      await handleVerifiedAction(chatId, telegramId, 'idcard', session.lang);
+      await handleMenuAction('IDCARD', chatId, telegramId, username, session);
       return;
     }
     if (text === '/edit') {
-      await handleVerifiedAction(chatId, telegramId, 'edit', session.lang);
+      await handleMenuAction('EDIT', chatId, telegramId, username, session);
       return;
     }
     if (text === '/portal_code') {
-      await handleVerifiedAction(chatId, telegramId, 'portal_code', session.lang);
+      await handleMenuAction('PORTAL_CODE', chatId, telegramId, username, session);
       return;
     }
     if (text === '/support') {
-      session.flow = 'support';
-      session.step = 1;
-      await saveBotSession(session);
-      await bot.api.sendMessage({
-        chat_id: chatId,
-        text: t(session.lang, '💬 መልዕክትዎን ይጻፉ፦', '💬 Enter your leave request or inquiry:'),
-      });
+      await handleMenuAction('SUPPORT', chatId, telegramId, username, session);
       return;
     }
     if (text === '/admin_stats') {
-      const adminUser = await findAdminByTelegramId(telegramId);
-      if (!adminUser) {
-        await bot.api.sendMessage({
-          chat_id: chatId,
-          text: t(session.lang, 'ይህ ትዕዛዝ ለአስተዳዳሪዎች ብቻ ነው።', 'This command is restricted to verified admins.'),
-        });
-        return;
-      }
-      const [students, alumni] = await Promise.all([listStudents(), listAlumniMemories(false)]);
-      await bot.api.sendMessage({
-        chat_id: chatId,
-        text: `🛡️ ${adminUser.fullName} (${adminUser.role})\nApproved Students: ${students.filter((s) => s.status === 'approved').length}\nPending Students: ${students.filter((s) => s.status === 'pending').length}\nPending Edits: ${students.filter((s) => s.editStatus === 'pending').length}\nPending Alumni: ${alumni.filter((a) => a.status === 'pending').length}`,
-      });
+      await handleMenuAction('ADMIN_STATS', chatId, telegramId, username, session);
+      return;
+    }
+
+    // Bottom persistent Menu Bar buttons always work cleanly from any state
+    const menuAction = text ? matchMenuAction(text) : null;
+    if (menuAction) {
+      await handleMenuAction(menuAction, chatId, telegramId, username, session);
       return;
     }
 
@@ -720,19 +879,14 @@ export function startTelegramBot(): void {
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(session.lang, '✅ ስልክ ተረጋግጧል።', '✅ Phone verified.'),
-          reply_markup: { remove_keyboard: true },
+          reply_markup: cancelOnlyReplyMarkup(session.lang),
         });
         await promptRegistrationStep(chatId, session);
         return;
       }
 
       if (session.flow === 'edit' && session.editField === 'phone' && session.editStudentId) {
-        await bot.api.sendMessage({
-          chat_id: chatId,
-          text: t(session.lang, '✅ አዲሱ ስልክ ተቀብሏል።', '✅ New verified phone received.'),
-          reply_markup: { remove_keyboard: true },
-        });
-        await queueStudentPendingEdit(chatId, session, { phone: msg.contact.phone_number }, bot);
+        await queueStudentPendingEdit(chatId, session, { phone: msg.contact.phone_number }, bot, isAdmin);
         return;
       }
 
@@ -741,6 +895,7 @@ export function startTelegramBot(): void {
         const safeMatch = phoneMatches.find((s) => !s.telegramId || s.telegramId === telegramId);
         const conflict = phoneMatches.find((s) => s.telegramId && s.telegramId !== telegramId);
         if (conflict && !safeMatch) {
+          await resetSessionToIdle(session);
           await bot.api.sendMessage({
             chat_id: chatId,
             text: t(
@@ -748,30 +903,29 @@ export function startTelegramBot(): void {
               '⚠️ ይህ ስልክ ቁጥር ቀደም ሲል ከሌላ የቴሌግራም መለያ ጋር ተያይዟል። እባክዎ የሰንበት ት/ቤቱን አስተዳደር ያነጋግሩ።',
               '⚠️ This phone number is linked to a different Telegram account. Please contact the Sunday School admin desk.'
             ),
-            reply_markup: { remove_keyboard: true },
+            reply_markup: mainReplyMarkup(session.lang, isAdmin),
           });
-          await deleteBotSession(String(chatId));
           return;
         }
         if (!safeMatch) {
+          await resetSessionToIdle(session);
           await bot.api.sendMessage({
             chat_id: chatId,
-            text: t(session.lang, 'በዚህ የተረጋገጠ ስልክ የተመዘገበ ተማሪ አልተገኘም።', 'No registration found for this verified phone.'),
-            reply_markup: { remove_keyboard: true },
+            text: t(session.lang, 'በዚህ የተረጋገጠ ስልክ የተመዘገበ አባል አልተገኘም።', 'No registration found for this verified phone.'),
+            reply_markup: mainReplyMarkup(session.lang, isAdmin),
           });
-          await deleteBotSession(String(chatId));
           return;
         }
 
         if (!safeMatch.telegramId) {
-          await updateStudent(safeMatch.id, { telegramId, telegramUsername: msg.from?.username || '' });
+          await updateStudent(safeMatch.id, { telegramId, telegramUsername: username });
         }
         const pendingAction = (session.data.pendingAction as 'status' | 'idcard' | 'edit' | 'portal_code') || 'status';
-        await deleteBotSession(String(chatId));
+        await resetSessionToIdle(session);
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(session.lang, '✅ ማንነትዎ ተረጋግጧል።', '✅ Ownership verified.'),
-          reply_markup: { remove_keyboard: true },
+          reply_markup: mainReplyMarkup(session.lang, isAdmin),
         });
         await handleVerifiedAction(chatId, telegramId, pendingAction, session.lang);
         return;
@@ -786,6 +940,7 @@ export function startTelegramBot(): void {
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(session.lang, 'እባክዎ ትክክለኛ ስም ያስገቡ።', 'Please enter a valid full name.'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
             });
             return;
           }
@@ -799,6 +954,7 @@ export function startTelegramBot(): void {
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(session.lang, 'እባክዎ የክርስትና ስም ያስገቡ።', 'Please enter your baptismal name.'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
             });
             return;
           }
@@ -816,6 +972,7 @@ export function startTelegramBot(): void {
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(session.lang, 'እባክዎ ከ4 እስከ 99 ያለ ትክክለኛ ዕድሜ ያስገቡ።', 'Enter a valid age (4–99).'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
             });
             return;
           }
@@ -866,6 +1023,7 @@ export function startTelegramBot(): void {
               await bot.api.sendMessage({
                 chat_id: chatId,
                 text: t(session.lang, '❌ ፎቶው ከ5 MB በላይ ነው። እባክዎ አነስ ያለ ፎቶ ይላኩ።', '❌ Photo exceeds 5 MB. Please send a smaller photo.'),
+                reply_markup: cancelOnlyReplyMarkup(session.lang),
               });
             } else {
               await bot.api.sendMessage({
@@ -875,6 +1033,7 @@ export function startTelegramBot(): void {
                   '❌ የመታወቂያ ፎቶ ግዴታ ነው። እባክዎ ፎቶ ይላኩ (ጽሑፍ ወይም ሌላ ፋይል አይቀበልም)።',
                   '❌ Student ID Photo is MANDATORY. Please send a photo image.'
                 ),
+                reply_markup: cancelOnlyReplyMarkup(session.lang),
               });
             }
             return;
@@ -882,15 +1041,16 @@ export function startTelegramBot(): void {
 
           const existingOwned = await findStudentsByTelegramId(telegramId);
           if (existingOwned.length > 0) {
+            await resetSessionToIdle(session);
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(
                 session.lang,
-                `ℹ️ በዚህ የቴሌግራም መለያ ቀደም ሲል የተመዘገበ መረጃ አለ (${existingOwned[0].idNumber})። ለማስተካከል /edit ይጠቀሙ።`,
-                `ℹ️ A registration already exists for your Telegram account (${existingOwned[0].idNumber}). Use /edit to request updates.`
+                `ℹ️ በዚህ የቴሌግራም መለያ ቀደም ሲል የተመዘገበ መረጃ አለ (${existingOwned[0].idNumber})። ለማስተካከል ከታች ካለው ማውጫ "✏️ መረጃ አስተካክል" ይምረጡ።`,
+                `ℹ️ A registration already exists for your Telegram account (${existingOwned[0].idNumber}). Use "✏️ Edit Profile" below to request updates.`
               ),
+              reply_markup: mainReplyMarkup(session.lang, isAdmin),
             });
-            await deleteBotSession(String(chatId));
             return;
           }
 
@@ -906,18 +1066,19 @@ export function startTelegramBot(): void {
             emergencyContact: String(session.data.emergencyContact),
             photoDataUrl: photoRes.dataUrl,
             telegramId,
-            telegramUsername: msg.from?.username || '',
+            telegramUsername: username,
             status: 'pending',
           });
 
-          await deleteBotSession(String(chatId));
+          await resetSessionToIdle(session);
           await bot.api.sendMessage({
             chat_id: chatId,
             text: t(
               session.lang,
-              `✅ ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት የPNG መታወቂያዎን በ /idcard ማውረድ ይችላሉ።`,
-              `✅ Registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, use /idcard to download your PNG ID Card.`
+              `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "🪪 PNG መታወቂያ" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
+              `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "🪪 Download ID Card" below to receive your official card.`
             ),
+            reply_markup: mainReplyMarkup(session.lang, isAdmin),
           });
           return;
         }
@@ -933,10 +1094,11 @@ export function startTelegramBot(): void {
           await bot.api.sendMessage({
             chat_id: chatId,
             text: t(session.lang, '❌ እባክዎ ከ5 MB ያልበለጠ ትክክለኛ ፎቶ ይላኩ።', '❌ Please send a valid photo <= 5 MB.'),
+            reply_markup: cancelOnlyReplyMarkup(session.lang),
           });
           return;
         }
-        await queueStudentPendingEdit(chatId, session, { photoDataUrl: photoRes.dataUrl }, bot);
+        await queueStudentPendingEdit(chatId, session, { photoDataUrl: photoRes.dataUrl }, bot, isAdmin);
         return;
       }
 
@@ -946,10 +1108,11 @@ export function startTelegramBot(): void {
           await bot.api.sendMessage({
             chat_id: chatId,
             text: t(session.lang, 'ትክክለኛ ዕድሜ (4–99) ያስገቡ።', 'Enter valid age (4–99).'),
+            reply_markup: cancelOnlyReplyMarkup(session.lang),
           });
           return;
         }
-        await queueStudentPendingEdit(chatId, session, { age }, bot);
+        await queueStudentPendingEdit(chatId, session, { age }, bot, isAdmin);
         return;
       }
 
@@ -962,7 +1125,7 @@ export function startTelegramBot(): void {
       }
 
       if (text.length < 2) return;
-      await queueStudentPendingEdit(chatId, session, { [field]: text } as Partial<StudentEditableFields>, bot);
+      await queueStudentPendingEdit(chatId, session, { [field]: text } as Partial<StudentEditableFields>, bot, isAdmin);
       return;
     }
 
@@ -979,7 +1142,7 @@ export function startTelegramBot(): void {
         type: text.toLowerCase().includes('leave') || text.includes('ፈቃድ') ? 'leave' : 'inquiry',
         message: text,
       });
-      await deleteBotSession(String(chatId));
+      await resetSessionToIdle(session);
       await bot.api.sendMessage({
         chat_id: chatId,
         text: t(
@@ -987,11 +1150,21 @@ export function startTelegramBot(): void {
           '✅ መልዕክትዎ ለሰንበት ት/ቤቱ ጽ/ቤት ደርሷል። ምላሹ በዚሁ ቦት ይላክልዎታል።',
           '✅ Your inquiry has been forwarded to the Sunday School desk. Replies will arrive right here.'
         ),
+        reply_markup: mainReplyMarkup(session.lang, isAdmin),
       });
       return;
     }
 
     await sendMainMenu(chatId, telegramId, session.lang);
+    } catch (err) {
+      console.error('[telegram] message handler error:', (err as Error).message);
+      await bot.api
+        .sendMessage({
+          chat_id: chatId,
+          text: '⚠️ Something went wrong. Please tap /start or choose an option from the bottom menu.',
+        })
+        .catch(() => undefined);
+    }
   });
 
   bot.startPolling().catch((err) => {
@@ -1003,7 +1176,8 @@ async function queueStudentPendingEdit(
   chatId: number,
   session: BotWizardSession,
   patch: Partial<StudentEditableFields>,
-  bot: Bot
+  bot: Bot,
+  isAdmin: boolean
 ): Promise<void> {
   if (!session.editStudentId) return;
   const matches = await listStudents();
@@ -1015,7 +1189,7 @@ async function queueStudentPendingEdit(
     editStatus: 'pending',
     pendingEdits: mergedPending,
   });
-  await deleteBotSession(String(chatId));
+  await resetSessionToIdle(session);
   await bot.api.sendMessage({
     chat_id: chatId,
     text: t(
@@ -1023,5 +1197,6 @@ async function queueStudentPendingEdit(
       '✅ የለውጥ ጥያቄዎ ተመዝግቧል። አስተዳዳሪዎች ሲያጸድቁት በመታወቂያዎ ላይ ይዘምናል።',
       '✅ Your edit request has been queued for Admin approval before updating your official card.'
     ),
+    reply_markup: mainReplyMarkup(session.lang, isAdmin),
   });
 }

@@ -23,15 +23,6 @@ export const COPY = {
     jubilee: { am: '50ኛ ኢዮቤልዩ', en: '50th Jubilee' },
     history: { am: 'የ50 ዓመት ታሪክ', en: '50-Year History' },
     alumni: { am: 'የቀድሞ ተማሪዎች', en: 'Memory Wall' },
-    departments: { am: 'ክፍሎች', en: 'Departments' },
     contact: { am: 'አድራሻ', en: 'Contact' },
-  },
-  ctaRegister: {
-    am: 'በቦት ይመዝገቡ (@BeteAbrehamRegistrationBot)',
-    en: 'Register via @BeteAbrehamRegistrationBot',
-  },
-  ctaChannel: {
-    am: 'የቴሌግራም ቻናል (t.me/beteabrhamss)',
-    en: 'Follow Channel (t.me/beteabrhamss)',
   },
 };

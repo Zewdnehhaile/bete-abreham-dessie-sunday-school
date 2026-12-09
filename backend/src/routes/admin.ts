@@ -20,6 +20,7 @@ import {
   deleteAlumniMemory,
   deleteLesson,
   deleteStudent,
+  findAdminByEmail,
   findAdminByUsername,
   findStudentByIdNumber,
   getAdminById,
@@ -41,11 +42,35 @@ import {
   updateSupportTicket,
 } from '../services/datastore.js';
 import { generateStudentIdCardPng } from '../services/idCardGenerator.js';
+import { realtimeBus, RealtimeTopic } from '../services/realtimeBus.js';
 import { sendTelegramMessage } from '../services/telegramBot.js';
 import { hashPassword, validatePhotoDataUrl } from '../utils/crypto.js';
 
 const router = Router();
 const VALID_DEPTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+
+// ---------- Live SSE Stream (Instant Staff Updates) ----------
+router.get('/stream', requireStaff, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ topic: 'connected', timestamp: Date.now() })}\n\n`);
+
+  const onUpdate = (payload: { topic: RealtimeTopic; timestamp: number }) => {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+  realtimeBus.on('update', onUpdate);
+  const keepalive = setInterval(() => {
+    res.write(': keepalive\n\n');
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(keepalive);
+    realtimeBus.off('update', onUpdate);
+  });
+});
 
 // ---------- Overview & Analytics ----------
 router.get('/overview', requireStaff, async (req, res) => {
@@ -135,6 +160,8 @@ router.post('/students', requireAdminOrSuper, async (req, res) => {
       return;
     }
 
+    const isApproved = body.status !== 'pending';
+    const approverName = req.authUser!.fullName || req.authUser!.username;
     const created = await createStudent({
       fullName: body.fullName.trim(),
       baptismalName: String(body.baptismalName || '').trim(),
@@ -148,8 +175,9 @@ router.post('/students', requireAdminOrSuper, async (req, res) => {
       photoDataUrl: photoCheck.value,
       telegramId: body.telegramId ? String(body.telegramId).trim() : undefined,
       parentTelegramId: body.parentTelegramId ? String(body.parentTelegramId).trim() : undefined,
-      status: body.status === 'pending' ? 'pending' : 'approved',
-      approvedBy: req.authUser!.username,
+      status: isApproved ? 'approved' : 'pending',
+      approvedBy: isApproved ? approverName : undefined,
+      approvedAt: isApproved ? new Date().toISOString() : undefined,
     });
     res.status(201).json({ student: created });
   } catch (err) {
@@ -195,7 +223,10 @@ router.patch('/students/:id', requireAdminOrSuper, async (req, res) => {
 
     if (body.status === 'approved' || body.status === 'pending' || body.status === 'rejected') {
       patch.status = body.status;
-      if (body.status === 'approved') patch.approvedBy = req.authUser!.username;
+      if (body.status === 'approved') {
+        patch.approvedBy = req.authUser!.fullName || req.authUser!.username;
+        patch.approvedAt = new Date().toISOString();
+      }
     }
 
     const updated = await updateStudent(existing.id, patch);
@@ -487,6 +518,18 @@ router.put('/site-config', requireSuperAdmin, async (req, res) => {
   try {
     const current = await getPublicSiteConfig();
     const incoming = req.body as Partial<PublicSiteConfig>;
+    let nextChurchPhoto = current.churchPhotoDataUrl;
+    if (incoming.churchPhotoDataUrl === '') {
+      nextChurchPhoto = undefined;
+    } else if (typeof incoming.churchPhotoDataUrl === 'string' && incoming.churchPhotoDataUrl !== current.churchPhotoDataUrl) {
+      const check = validatePhotoDataUrl(incoming.churchPhotoDataUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.reason });
+        return;
+      }
+      nextChurchPhoto = check.value;
+    }
+
     const merged: PublicSiteConfig = {
       ...current,
       ...incoming,
@@ -495,6 +538,7 @@ router.put('/site-config', requireSuperAdmin, async (req, res) => {
         typeof incoming.googleMapsUrl === 'string' && /^https?:\/\//i.test(incoming.googleMapsUrl.trim())
           ? incoming.googleMapsUrl.trim()
           : current.googleMapsUrl,
+      churchPhotoDataUrl: nextChurchPhoto,
     };
     const saved = await savePublicSiteConfig(merged);
     res.json({ config: saved });
@@ -574,6 +618,20 @@ router.get('/users', requireSuperAdmin, async (_req, res) => {
   try {
     const users = await listAdminUsers();
     const safeUsers = users.map(({ passwordHash: _omitted, ...u }) => u);
+    const hasSuper = safeUsers.some((u) => u.role === 'super_admin');
+    if (!hasSuper) {
+      safeUsers.unshift({
+        id: 'admin_zewdneh',
+        username: 'Zewdneh',
+        fullName: 'Zewdneh',
+        role: 'super_admin',
+        departments: VALID_DEPTS,
+        email: process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase() || undefined,
+        telegramId: '',
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+    }
     res.json({ users: safeUsers });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -582,7 +640,7 @@ router.get('/users', requireSuperAdmin, async (_req, res) => {
 
 router.post('/users', requireSuperAdmin, async (req, res) => {
   try {
-    const { username, fullName, role, departments, telegramId, password } = req.body || {};
+    const { username, fullName, role, departments, email, telegramId, password } = req.body || {};
     if (typeof username !== 'string' || username.trim().length < 3) {
       res.status(400).json({ error: 'Username must be at least 3 characters.' });
       return;
@@ -605,6 +663,19 @@ router.post('/users', requireSuperAdmin, async (req, res) => {
       return;
     }
 
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        res.status(400).json({ error: 'Please enter a valid Google email address.' });
+        return;
+      }
+      const dupEmail = await findAdminByEmail(cleanEmail);
+      if (dupEmail) {
+        res.status(409).json({ error: 'That Google email is already linked to another staff account.' });
+        return;
+      }
+    }
+
     const validDepts = Array.isArray(departments)
       ? (departments.filter((d) => VALID_DEPTS.includes(d)) as DepartmentCode[])
       : VALID_DEPTS;
@@ -615,6 +686,7 @@ router.post('/users', requireSuperAdmin, async (req, res) => {
       fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : username.trim(),
       role: role as AdminRole,
       departments: validDepts.length > 0 ? validDepts : ['GEN'],
+      ...(cleanEmail ? { email: cleanEmail } : {}),
       telegramId: typeof telegramId === 'string' ? telegramId.trim() : '',
       active: true,
       passwordHash: hashPassword(password),
@@ -631,17 +703,51 @@ router.post('/users', requireSuperAdmin, async (req, res) => {
 
 router.patch('/users/:id', requireSuperAdmin, async (req, res) => {
   try {
-    const existing = await getAdminById(req.params.id);
+    let existing = await getAdminById(req.params.id);
+    if (!existing && req.params.id === 'admin_zewdneh') {
+      existing = await findAdminByUsername('Zewdneh');
+      if (!existing) {
+        existing = {
+          id: 'admin_zewdneh',
+          username: 'Zewdneh',
+          fullName: 'Zewdneh',
+          role: 'super_admin',
+          departments: VALID_DEPTS,
+          email: process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase() || undefined,
+          telegramId: '',
+          active: true,
+          createdAt: new Date().toISOString(),
+        };
+      }
+    }
     if (!existing) {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    const { fullName, role, departments, telegramId, active, newPassword } = req.body || {};
+    const { fullName, role, departments, email, telegramId, active, newPassword } = req.body || {};
+
+    let nextEmail = existing.email;
+    if (typeof email === 'string') {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (normalizedEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+          res.status(400).json({ error: 'Please enter a valid Google email address.' });
+          return;
+        }
+        const dupEmail = await findAdminByEmail(normalizedEmail);
+        if (dupEmail && dupEmail.id !== existing.id) {
+          res.status(409).json({ error: 'That Google email is already linked to another staff account.' });
+          return;
+        }
+      }
+      nextEmail = normalizedEmail || undefined;
+    }
 
     if (existing.role === 'super_admin') {
-      // Allow Zewdneh to update his own telegramId or password, never demote
+      // Allow Zewdneh to update his own email, telegramId or password, never demote
       const updatedSuper: StoredAdminUser = {
         ...existing,
+        email: nextEmail,
         telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
         passwordHash:
           typeof newPassword === 'string' && newPassword.length >= 8
@@ -664,6 +770,7 @@ router.patch('/users/:id', requireSuperAdmin, async (req, res) => {
       fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : existing.fullName,
       role: nextRole,
       departments: validDepts,
+      email: nextEmail,
       telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
       active: typeof active === 'boolean' ? active : existing.active,
       passwordHash:
