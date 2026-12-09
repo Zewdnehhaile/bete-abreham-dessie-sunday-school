@@ -486,6 +486,23 @@ export async function createSupportTicket(
   return record;
 }
 
+export async function findRecentDuplicateTicket(
+  telegramId: string,
+  message: string
+): Promise<{ duplicate?: SupportTicket; cooldownActive: boolean }> {
+  const normalized = message.trim().toLowerCase();
+  const tickets = await listSupportTickets();
+  const mine = tickets.filter((t) => t.telegramId === telegramId);
+  const now = Date.now();
+  const duplicate = mine.find(
+    (t) =>
+      t.message.trim().toLowerCase() === normalized &&
+      (t.status === 'open' || now - Date.parse(t.createdAt) < 10 * 60_000)
+  );
+  const recent = mine.find((t) => now - Date.parse(t.createdAt) < 20_000);
+  return { duplicate, cooldownActive: Boolean(recent) };
+}
+
 export async function updateSupportTicket(id: string, patch: Partial<SupportTicket>): Promise<SupportTicket | null> {
   const db = initFirestoreIfConfigured();
   const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
@@ -504,6 +521,21 @@ export async function updateSupportTicket(id: string, patch: Partial<SupportTick
   memoryStore.supportTickets.set(id, updated);
   realtimeBus.publish('tickets');
   return updated;
+}
+
+export async function deleteSupportTicket(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('support_tickets').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    realtimeBus.publish('tickets');
+    return true;
+  }
+  const ok = memoryStore.supportTickets.delete(id);
+  if (ok) realtimeBus.publish('tickets');
+  return ok;
 }
 
 // ---------- Admin Users (Zewdneh sole super_admin) ----------

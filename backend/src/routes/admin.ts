@@ -20,6 +20,7 @@ import {
   deleteAlumniMemory,
   deleteLesson,
   deleteStudent,
+  deleteSupportTicket,
   findAdminByEmail,
   findAdminByUsername,
   findStudentByIdNumber,
@@ -498,6 +499,43 @@ router.post('/tickets/:id/reply', requireStaff, async (req, res) => {
     }
 
     res.json({ ticket: updated, telegramDelivered });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.patch('/tickets/:id', requireStaff, async (req, res) => {
+  try {
+    const tickets = await listSupportTickets();
+    const target = tickets.find((t) => t.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, target.department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    const { status } = req.body || {};
+    if (status !== 'open' && status !== 'replied' && status !== 'closed') {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const updated = await updateSupportTicket(target.id, { status });
+    res.json({ ticket: updated });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/tickets/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const deleted = await deleteSupportTicket(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

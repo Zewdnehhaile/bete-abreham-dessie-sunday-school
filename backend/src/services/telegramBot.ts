@@ -14,6 +14,7 @@ import {
   createStudent,
   createSupportTicket,
   findAdminByTelegramId,
+  findRecentDuplicateTicket,
   findStudentByVerifiedPhone,
   findStudentsByTelegramId,
   getBotSession,
@@ -1251,6 +1252,25 @@ export function startTelegramBot(): void {
     // Active Support / Leave Desk Flow
     if (session.flow === 'support') {
       if (text.length < 3) return;
+      const dupCheck = await findRecentDuplicateTicket(telegramId, text);
+      if (dupCheck.duplicate || dupCheck.cooldownActive) {
+        await resetSessionToIdle(session);
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            session.lang,
+            dupCheck.duplicate
+              ? 'ℹ️ ይህ ጥያቄ ቀደም ሲል ተልኳል። እባክዎ የሰንበት ት/ቤቱን ጽ/ቤት ምላሽ ይጠብቁ።'
+              : '⏳ እባክዎ ሌላ መልዕክት ከመላክዎ በፊት ጥቂት ሰከንዶች ይጠብቁ።',
+            dupCheck.duplicate
+              ? 'ℹ️ This same request was already submitted and is open at the Sunday School desk.'
+              : '⏳ Please wait a few seconds before submitting another ticket.'
+          ),
+          reply_markup: mainReplyMarkup(session.lang, isAdmin),
+        });
+        return;
+      }
+
       const matches = await resolveVerifiedStudents(telegramId);
       const student = matches[0];
       const requestedType =

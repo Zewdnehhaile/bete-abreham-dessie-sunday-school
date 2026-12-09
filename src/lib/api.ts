@@ -103,23 +103,31 @@ export async function compressImageFileToDataUrl(file: File, maxDimension = 640)
   }
 }
 
-let sseCapablePromise: Promise<boolean> | null = null;
+let sseCapableValue: boolean | null = null;
 let sseCapableCheckedAt = 0;
 
 async function isSseSupported(): Promise<boolean> {
   const now = Date.now();
-  if (sseCapablePromise && now - sseCapableCheckedAt < 60_000) {
-    return sseCapablePromise;
+  if (sseCapableValue === true && now - sseCapableCheckedAt < 120_000) {
+    return true;
+  }
+  if (sseCapableValue === false && now - sseCapableCheckedAt < 8_000) {
+    return false;
   }
   sseCapableCheckedAt = now;
-  sseCapablePromise = fetch(buildApiUrl('/api/health'), { credentials: 'include' })
-    .then(async (res) => {
-      if (!res.ok) return false;
-      const data = (await res.json().catch(() => null)) as { sse?: boolean } | null;
-      return Boolean(data?.sse);
-    })
-    .catch(() => false);
-  return sseCapablePromise;
+  try {
+    const res = await fetch(buildApiUrl('/api/health'), { credentials: 'include' });
+    if (!res.ok) {
+      sseCapableValue = false;
+      return false;
+    }
+    const data = (await res.json().catch(() => null)) as { sse?: boolean } | null;
+    sseCapableValue = Boolean(data?.sse);
+    return sseCapableValue;
+  } catch {
+    sseCapableValue = false;
+    return false;
+  }
 }
 
 export function subscribeSse(
