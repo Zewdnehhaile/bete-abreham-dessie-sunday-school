@@ -897,6 +897,26 @@ export function PublicSite() {
             </div>
           </div>
         </section>
+
+        <footer className="border-t border-[#DFD2BA] bg-[#FAF6EE]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6D4422]">
+            <span>
+              {pickText(
+                lang,
+                '© የደሴ ደብረ ቤቴል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት',
+                '© Dessie Debre Betel Cathedral — Bete Abreham Sunday School'
+              )}
+            </span>
+            <a
+              href="https://zewdneh.vercel.app/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[#5C1616] hover:text-[#3D2314] hover:underline transition-colors"
+            >
+              Powered by ዘውድ
+            </a>
+          </div>
+        </footer>
       </main>
 
       {/* Smart Photo Memory Lightbox Modal */}
