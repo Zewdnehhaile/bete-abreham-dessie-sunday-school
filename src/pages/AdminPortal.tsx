@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BarChart3,
   Bell,
   BookOpen,
+  Calendar,
   Check,
-  ChevronDown,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   CreditCard,
   Eye,
   EyeOff,
@@ -15,6 +16,7 @@ import {
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -143,9 +145,10 @@ export function AdminPortal() {
   const [formTelegramId, setFormTelegramId] = useState('');
   const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('');
 
-  // ID Card Studio & 2-Up PDF Print Studio state (Approved-only, list collapsed until clicked)
+  // ID Card Studio & 2-Up PDF Print Studio state (Approved-only clean table + Front & Back modal)
   const [selectedCardStudentId, setSelectedCardStudentId] = useState<string>('');
-  const [showCardStudentList, setShowCardStudentList] = useState(false);
+  const [cardPreviewStudent, setCardPreviewStudent] = useState<StudentRecord | null>(null);
+  const [idCardDeptFilter, setIdCardDeptFilter] = useState<string>('ALL');
   const [idCardSearch, setIdCardSearch] = useState('');
   const [idCardPage, setIdCardPage] = useState(1);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
@@ -416,17 +419,21 @@ export function AdminPortal() {
 
   const filteredCardStudents = useMemo(() => {
     return approvedStudents.filter((s) => {
+      if (idCardDeptFilter !== 'ALL' && s.department !== idCardDeptFilter) return false;
       if (idCardSearch.trim()) {
         const q = idCardSearch.toLowerCase();
         return (
           s.fullName.toLowerCase().includes(q) ||
+          (s.baptismalName || '').toLowerCase().includes(q) ||
           s.idNumber.toLowerCase().includes(q) ||
+          (s.phone || '').toLowerCase().includes(q) ||
+          (s.emergencyContact || '').toLowerCase().includes(q) ||
           s.department.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [approvedStudents, idCardSearch]);
+  }, [approvedStudents, idCardDeptFilter, idCardSearch]);
 
   const cardTotalPages = Math.max(1, Math.ceil(filteredCardStudents.length / 10));
   const safeCardPage = Math.min(idCardPage, cardTotalPages);
@@ -603,12 +610,13 @@ export function AdminPortal() {
     if (user) await loadWorkspaceData(user);
   };
 
-  const handleGeneratePngPreview = async (side: 'front' | 'back' | 'combined') => {
-    if (!selectedCardStudentId) return;
+  const handleGeneratePngPreview = async (side: 'front' | 'back' | 'combined', explicitStudentId?: string) => {
+    const targetId = explicitStudentId || cardPreviewStudent?.id || selectedCardStudentId;
+    if (!targetId) return;
     setPngLoading(true);
     try {
       if (pngPreviewUrl) URL.revokeObjectURL(pngPreviewUrl);
-      const url = await fetchAuthenticatedBlobUrl(`/api/admin/id-card/${selectedCardStudentId}?side=${side}`);
+      const url = await fetchAuthenticatedBlobUrl(`/api/admin/id-card/${targetId}?side=${side}`);
       setPngPreviewUrl(url);
     } catch (err) {
       setStatusBanner((err as Error).message);
@@ -1446,9 +1454,9 @@ export function AdminPortal() {
             </div>
           )}
 
-          {/* ID CARD STUDIO (Approved Only + Collapsible List + Front-Only 2-Up OR Single Both-Sides Print) */}
+          {/* ID CARD STUDIO (Approved Only Clean Table + Per-Row Front/Back Preview & Print + Batch Front-Only 2/Page) */}
           {activeTab === 'idcards' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               {approvedStudents.length === 0 ? (
                 <div className="rounded-xl border border-[#DFD2BA] bg-[#F4ECE0] p-10 text-center space-y-3">
                   <CreditCard className="w-8 h-8 text-[#C5933A] mx-auto" />
@@ -1475,94 +1483,149 @@ export function AdminPortal() {
                 </div>
               ) : (
                 <>
-                  {/* Collapsible Approved Registered Student Selector Bar (Hidden until clicked) */}
-                  <div className="rounded-xl border border-[#C5933A] bg-[#FAF6EE] overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setShowCardStudentList((v) => !v)}
-                      className="w-full px-4 py-3 bg-[#F4ECE0] hover:bg-[#EFE4D1] flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer transition-colors"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Users className="w-4 h-4 text-[#5C1616] shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-[#5C1616]">
-                            {pickText(
-                              lang,
-                              `የጸደቁ ተማሪዎች ዝርዝር (${approvedStudents.length}) — ለመክፈት/ለመምረጥ ይጫኑ`,
-                              `Registered Approved Students (${approvedStudents.length}) — Click to Select`
-                            )}
-                          </div>
-                          {selectedCardStudent && (
-                            <div className="text-[11px] text-[#6D4422] truncate">
-                              {pickText(lang, 'የተመረጠው', 'Selected')}:{' '}
-                              <strong className="text-[#3D2314]">{selectedCardStudent.fullName}</strong> (
-                              <span className="font-mono-tabular">{selectedCardStudent.idNumber}</span>)
-                              {selectedPrintIds.length > 0 && (
-                                <span className="ml-2 text-[#5C1616] font-semibold">
-                                  · {selectedPrintIds.length} checked for print
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#C5933A] bg-[#FAF6EE] text-xs font-semibold text-[#5C1616] shrink-0">
+                  {/* Top Search, Filter & Batch Front-Only (2/Page) Print Bar */}
+                  <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-60">
+                      <input
+                        type="text"
+                        value={idCardSearch}
+                        onChange={(e) => {
+                          setIdCardSearch(e.target.value);
+                          setIdCardPage(1);
+                        }}
+                        placeholder={pickText(lang, 'በስም፣ መለያ ወይም ስልክ ፈልግ...', 'Search approved name, ID, or phone...')}
+                        className="flex-1 min-w-48 px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                      />
+                      <select
+                        value={idCardDeptFilter}
+                        onChange={(e) => {
+                          setIdCardDeptFilter(e.target.value);
+                          setIdCardPage(1);
+                        }}
+                        className="px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                      >
+                        <option value="ALL">{pickText(lang, 'ሁሉም ክፍሎች', 'All Departments')}</option>
+                        {DEPARTMENTS.map((d) => (
+                          <option key={d.code} value={d.code}>
+                            {d.code} · {pickText(lang, d.nameAm, d.nameEn)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedPrintIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPrintIds([])}
+                          className="px-3 py-2 text-xs font-semibold border border-[#DFD2BA] bg-white text-[#6D4422] hover:bg-[#F4ECE0] rounded-lg cursor-pointer"
+                        >
+                          {pickText(lang, `ምርጫ አጽዳ (${selectedPrintIds.length})`, `Clear (${selectedPrintIds.length})`)}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={filteredCardStudents.length === 0}
+                        onClick={() => {
+                          flushSync(() => {
+                            setPrintScope('batch');
+                            setPrintSideMode('front-only');
+                          });
+                          window.print();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] disabled:opacity-50 text-[#FAF6EE] rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
                         <span>
-                          {showCardStudentList
-                            ? pickText(lang, 'ዝርዝሩን ደብቅ', 'Hide List')
-                            : pickText(lang, 'ዝርዝሩን ክፈት', 'Show List')}
+                          {selectedPrintIds.length > 0
+                            ? pickText(
+                                lang,
+                                `የተመረጡትን አትም · ፊት ብቻ 2/ገጽ (${selectedPrintIds.length})`,
+                                `Print Checked · Front Only 2/Page (${selectedPrintIds.length})`
+                              )
+                            : pickText(
+                                lang,
+                                `ሁሉንም አትም · ፊት ብቻ 2/ገጽ (${filteredCardStudents.length})`,
+                                `Print All · Front Only 2/Page (${filteredCardStudents.length})`
+                              )}
                         </span>
-                        {showCardStudentList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      </span>
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredCardStudents.length === 0}
+                        onClick={() => {
+                          flushSync(() => {
+                            setPrintScope('batch');
+                            setPrintSideMode('back-only');
+                          });
+                          window.print();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#C5933A] bg-white hover:bg-[#F4ECE0] disabled:opacity-50 text-[#5C1616] rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{pickText(lang, 'ኋላ ብቻ (2/ገጽ)', 'Back Only (2/Page)')}</span>
+                      </button>
+                    </div>
+                  </div>
 
-                    {showCardStudentList && (
-                      <div className="p-4 border-t border-[#DFD2BA] space-y-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="text"
-                            value={idCardSearch}
-                            onChange={(e) => {
-                              setIdCardSearch(e.target.value);
-                              setIdCardPage(1);
-                            }}
-                            placeholder={pickText(lang, 'በስም፣ መለያ ወይም ክፍል ፈልግ...', 'Search approved student name, ID, or dept...')}
-                            className="flex-1 min-w-52 px-3 py-1.5 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPrintIds(filteredCardStudents.map((s) => s.id))}
-                            className="px-3 py-1.5 text-xs font-semibold border border-[#C5933A] text-[#5C1616] rounded-lg hover:bg-[#F4ECE0] cursor-pointer"
-                          >
-                            {pickText(lang, 'ሁሉንም ምረጥ', 'Select All')} ({filteredCardStudents.length})
-                          </button>
-                          {selectedPrintIds.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPrintIds([])}
-                              className="px-3 py-1.5 text-xs font-semibold border border-[#DFD2BA] text-[#6D4422] rounded-lg hover:bg-[#F4ECE0] cursor-pointer"
-                            >
-                              {pickText(lang, 'ምርጫ አጽዳ', 'Clear')}
-                            </button>
-                          )}
-                        </div>
-
-                        {pagedCardStudents.length === 0 ? (
-                          <p className="text-xs text-[#6D4422] py-4 text-center">No matching approved students.</p>
-                        ) : (
-                          <>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                              {pagedCardStudents.map((s) => {
-                                const isChecked = selectedPrintIds.includes(s.id);
-                                const isActive = selectedCardStudent?.id === s.id;
-                                return (
-                                  <div
-                                    key={s.id}
-                                    className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs border transition-colors ${
-                                      isActive
-                                        ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                        : 'bg-white text-[#3D2314] border-[#DFD2BA] hover:bg-[#F4ECE0]'
-                                    }`}
+                  {/* Clean Structured Approved Students Table */}
+                  <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[#DFD2BA] bg-[#F4ECE0] text-[#6D4422]">
+                            <th className="py-3 pl-4 pr-2 w-8">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  filteredCardStudents.length > 0 &&
+                                  filteredCardStudents.every((s) => selectedPrintIds.includes(s.id))
+                                }
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedPrintIds(filteredCardStudents.map((s) => s.id));
+                                  } else {
+                                    setSelectedPrintIds([]);
+                                  }
+                                }}
+                                aria-label="Select all approved students for batch print"
+                                className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer"
+                              />
+                            </th>
+                            <th className="py-3 px-3">{pickText(lang, 'ተማሪ / አባል (Student)', 'Student / Member')}</th>
+                            <th className="py-3 px-3">{pickText(lang, 'የአባልነት መለያ', 'Member ID')}</th>
+                            <th className="py-3 px-3">{pickText(lang, 'የአገልግሎት ክፍል', 'Service Dept')}</th>
+                            <th className="py-3 px-3">{pickText(lang, 'ስልክ ቁጥር', 'Phone')}</th>
+                            <th className="py-3 px-3">{pickText(lang, 'የወላጅ / የአደጋ ጊዜ ተጠሪ', 'Emergency Contact')}</th>
+                            <th className="py-3 px-3">{pickText(lang, 'የምዝገባ ሁኔታ', 'Status')}</th>
+                            <th className="py-3 px-4 text-right">{pickText(lang, 'ተግባራት', 'Actions')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#DFD2BA]">
+                          {pagedCardStudents.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="py-10 text-center text-[#6D4422]">
+                                {pickText(lang, 'ምንም የሚዛመድ የጸደቀ ተማሪ አልተገኘም።', 'No matching approved students found.')}
+                              </td>
+                            </tr>
+                          ) : (
+                            pagedCardStudents.map((s) => {
+                              const deptMeta = DEPARTMENTS.find((d) => d.code === s.department) || DEPARTMENTS[6];
+                              const isChecked = selectedPrintIds.includes(s.id);
+                              const approvedDateIso = (s.approvedAt || s.createdAt).slice(0, 10);
+                              return (
+                                <tr
+                                  key={s.id}
+                                  onClick={() => {
+                                    setSelectedCardStudentId(s.id);
+                                    setPngPreviewUrl(null);
+                                    setCardPreviewStudent(s);
+                                  }}
+                                  className="hover:bg-[#F4ECE0]/75 cursor-pointer transition-colors"
+                                >
+                                  <td
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="py-3 pl-4 pr-2 align-middle"
                                   >
                                     <input
                                       type="checkbox"
@@ -1572,305 +1635,172 @@ export function AdminPortal() {
                                           prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
                                         )
                                       }
-                                      aria-label={`Select ${s.fullName} for PDF batch`}
-                                      className="w-3.5 h-3.5 accent-[#C5933A] cursor-pointer shrink-0"
+                                      aria-label={`Select ${s.fullName}`}
+                                      className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer"
                                     />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedCardStudentId(s.id);
-                                        setPngPreviewUrl(null);
-                                        setShowCardStudentList(false);
-                                      }}
-                                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
-                                    >
-                                      <span className="font-semibold truncate">{s.fullName}</span>
-                                      <span className="font-mono-tabular text-[11px] opacity-85 shrink-0">
-                                        {s.idNumber} · {s.department}
-                                      </span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {cardTotalPages > 1 && (
-                              <div className="flex items-center justify-between pt-2 border-t border-[#DFD2BA] text-xs text-[#6D4422]">
-                                <span>
-                                  {pickText(
-                                    lang,
-                                    `ገጽ ${safeCardPage} ከ ${cardTotalPages} (በገጽ 10)`,
-                                    `Page ${safeCardPage} of ${cardTotalPages} (10 per page)`
-                                  )}
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={safeCardPage <= 1}
-                                    onClick={() => setIdCardPage((p) => Math.max(1, p - 1))}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
-                                  >
-                                    <ChevronLeft className="w-3.5 h-3.5" />
-                                    {pickText(lang, 'ቀዳሚ', 'Prev')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={safeCardPage >= cardTotalPages}
-                                    onClick={() => setIdCardPage((p) => Math.min(cardTotalPages, p + 1))}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
-                                  >
-                                    {pickText(lang, 'ቀጣይ', 'Next')}
-                                    <ChevronRight className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Both-Sides Preview + Two Clear Print Modes */}
-                  {selectedCardStudent && (
-                    <div className="space-y-5">
-                      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-4">
-                        <DigitalIdCard student={selectedCardStudent} lang={lang} mode="both" />
-                      </div>
-
-                      <div className="rounded-xl border border-[#C5933A] bg-[#F4ECE0] p-4 space-y-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DFD2BA] pb-3">
-                          <div>
-                            <div className="text-sm font-bold text-[#3D2314]">
-                              {pickText(
-                                lang,
-                                'የመታወቂያ ህትመት እና PDF ስቱዲዮ',
-                                'ID Card Print & PDF Studio'
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[#6D4422]">
-                              {pickText(
-                                lang,
-                                `${printTargetStudents.length} የጸደቀ ተማሪ(ዎች) → ${printSheets.length} A4 ገጽ(ዎች)`,
-                                `${printTargetStudents.length} approved student(s) → ${printSheets.length} A4 PDF page(s)`
-                              )}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={printSheets.length === 0}
-                            onClick={() => window.print()}
-                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] disabled:opacity-50 text-[#FAF6EE] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-                          >
-                            <Printer className="w-4 h-4" />
-                            <span>{pickText(lang, 'አትም / PDF አውርድ', 'Print / Save PDF')}</span>
-                          </button>
-                        </div>
-
-                        {/* Quick-Select Modes matching workflow: Batch Front-Only (2/page) OR Single Both-Sides */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPrintScope('batch');
-                              setPrintSideMode('front-only');
-                            }}
-                            className={`p-3 rounded-lg border text-left cursor-pointer transition-colors ${
-                              printScope === 'batch' && printSideMode === 'front-only'
-                                ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                : 'bg-white text-[#3D2314] border-[#DFD2BA] hover:bg-[#FAF6EE]'
-                            }`}
-                          >
-                            <div className="font-bold">
-                              {pickText(
-                                lang,
-                                `ሁሉንም በአንድ ጊዜ አትም — ፊት ብቻ (በአንድ ገጽ 2 ተማሪዎች)`,
-                                `Print All Approved — Front Only (2 Students / Page)`
-                              )}
-                            </div>
-                            <div className="text-[11px] opacity-85 mt-0.5">
-                              {selectedPrintIds.length > 0
-                                ? `${selectedPrintIds.length} checked approved student(s)`
-                                : `All ${filteredCardStudents.length} approved student(s)`}
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPrintScope('selected-one');
-                              setPrintSideMode('front-then-back');
-                            }}
-                            className={`p-3 rounded-lg border text-left cursor-pointer transition-colors ${
-                              printScope === 'selected-one' && printSideMode === 'front-then-back'
-                                ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                : 'bg-white text-[#3D2314] border-[#DFD2BA] hover:bg-[#FAF6EE]'
-                            }`}
-                          >
-                            <div className="font-bold">
-                              {pickText(
-                                lang,
-                                'አንድ ተማሪ ብቻ አትም — ፊት እና ኋላ ገጾች',
-                                'Print 1 Selected Student — Both Sides (Front & Back)'
-                              )}
-                            </div>
-                            <div className="text-[11px] opacity-85 mt-0.5 truncate">
-                              {selectedCardStudent.fullName} ({selectedCardStudent.idNumber})
-                            </div>
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                          <div className="space-y-1.5">
-                            <span className="font-semibold text-[#3D2314] block">
-                              {pickText(lang, 'የህትመት ምርጫ (Scope)', 'Who to Print')}
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setPrintScope('selected-one')}
-                                className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
-                                  printScope === 'selected-one'
-                                    ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                    : 'bg-white text-[#3D2314] border-[#DFD2BA]'
-                                }`}
-                              >
-                                {pickText(lang, '1 በ1 (የተመረጠው ተማሪ)', 'One Student (Selected)')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setPrintScope('batch')}
-                                className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
-                                  printScope === 'batch'
-                                    ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                    : 'bg-white text-[#3D2314] border-[#DFD2BA]'
-                                }`}
-                              >
-                                {selectedPrintIds.length > 0
-                                  ? pickText(
-                                      lang,
-                                      `የተመረጡት (${selectedPrintIds.length})`,
-                                      `Checked (${selectedPrintIds.length})`
-                                    )
-                                  : pickText(
-                                      lang,
-                                      `ሁሉም የጸደቁ (${filteredCardStudents.length})`,
-                                      `All Approved (${filteredCardStudents.length})`
-                                    )}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <span className="font-semibold text-[#3D2314] block">
-                              {pickText(lang, 'የገጽ አቀማመጥ', 'Side Layout')}
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {(
-                                [
-                                  ['front-only', pickText(lang, 'ፊት ብቻ (2/ገጽ)', 'Front Only (2/page)')],
-                                  ['back-only', pickText(lang, 'ኋላ ብቻ (2/ገጽ)', 'Back Only (2/page)')],
-                                  ['front-then-back', pickText(lang, 'ፊት እና ኋላ ገጾች', 'Front + Back')],
-                                ] as const
-                              ).map(([val, label]) => (
-                                <button
-                                  key={val}
-                                  type="button"
-                                  onClick={() => setPrintSideMode(val)}
-                                  className={`px-3 py-1.5 rounded-lg border cursor-pointer ${
-                                    printSideMode === val
-                                      ? 'bg-[#5C1616] text-white border-[#5C1616]'
-                                      : 'bg-white text-[#3D2314] border-[#DFD2BA]'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        {printSheets.length > 0 && (
-                          <div className="pt-2 border-t border-[#DFD2BA] space-y-2">
-                            <div className="text-[11px] font-medium text-[#6D4422]">
-                              {pickText(
-                                lang,
-                                'የPDF ገጽ ቅድመ-እይታ (እያንዳንዱ ገጽ 1 ጎን)',
-                                'PDF Page Preview (1 side per page)'
-                              )}
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-60 overflow-y-auto pr-1">
-                              {printSheets.map((sheet) => (
-                                <div
-                                  key={`${sheet.pageNumber}-${sheet.side}`}
-                                  className="rounded-lg border border-[#C5933A]/60 bg-white p-3 space-y-1.5 text-xs"
-                                >
-                                  <div className="flex items-center justify-between font-mono-tabular text-[11px] text-[#5C1616] font-semibold">
-                                    <span>Page {sheet.pageNumber}</span>
-                                    <span className="uppercase">{sheet.side} side</span>
-                                  </div>
-                                  {sheet.students.map((st) => (
-                                    <div
-                                      key={st.id}
-                                      className="px-2 py-1 rounded bg-[#FAF6EE] border border-[#DFD2BA] flex items-center justify-between gap-2 text-[11px]"
-                                    >
-                                      <span className="font-semibold truncate">{st.fullName}</span>
-                                      <span className="font-mono-tabular text-[#6D4422] shrink-0">
-                                        {st.idNumber}
-                                      </span>
+                                  </td>
+                                  <td className="py-3 px-3">
+                                    <div className="flex items-center gap-3">
+                                      {s.photoDataUrl ? (
+                                        <img
+                                          src={s.photoDataUrl}
+                                          alt={s.fullName}
+                                          referrerPolicy="no-referrer"
+                                          className="w-10 h-10 rounded-full object-cover object-top border border-[#C5933A] bg-[#EFE6D5] shrink-0"
+                                        />
+                                      ) : (
+                                        <div className="w-10 h-10 rounded-full border border-[#C5933A]/60 bg-[#EFE6D5] flex items-center justify-center font-bold text-[#5C1616] shrink-0">
+                                          {s.fullName.slice(0, 1).toUpperCase()}
+                                        </div>
+                                      )}
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-[#3D2314] truncate">{s.fullName}</div>
+                                        <div className="text-[11px] text-[#6D4422] truncate">
+                                          {s.baptismalName || '—'}
+                                        </div>
+                                      </div>
                                     </div>
-                                  ))}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                                  </td>
+                                  <td className="py-3 px-3 font-mono-tabular font-bold text-[#9A6B16] whitespace-nowrap">
+                                    {s.idNumber}
+                                  </td>
+                                  <td className="py-3 px-3">
+                                    <div className="font-medium text-[#3D2314]">
+                                      {pickText(lang, deptMeta.nameAm, deptMeta.nameEn)}
+                                    </div>
+                                    <div className="text-[11px] text-[#6D4422]">
+                                      {pickText(lang, 'ተማሪ / Student', s.occupation || 'Student')}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3 font-mono-tabular text-[#3D2314] whitespace-nowrap">
+                                    {s.phone || '—'}
+                                  </td>
+                                  <td className="py-3 px-3">
+                                    <div className="text-[#3D2314] break-words max-w-[180px]">
+                                      {s.emergencyContact || '—'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3 whitespace-nowrap">
+                                    <div className="space-y-0.5 text-[11px]">
+                                      <div className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                        <span>{pickText(lang, 'ጸድቋል', 'Approved')}</span>
+                                      </div>
+                                      <div className="text-emerald-800/90 flex items-center gap-1">
+                                        <Check className="w-3 h-3" />
+                                        <span>
+                                          {pickText(lang, 'ያጸደቀው:-', 'Approved By:')}{' '}
+                                          <strong>{s.approvedBy || 'Admin'}</strong>
+                                        </span>
+                                      </div>
+                                      <div className="text-[#6D4422] flex items-center gap-1 font-mono-tabular">
+                                        <Calendar className="w-3 h-3" />
+                                        <span>{approvedDateIso}</span>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="py-3 px-4 text-right whitespace-nowrap"
+                                  >
+                                    <div className="inline-flex items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedCardStudentId(s.id);
+                                          setPngPreviewUrl(null);
+                                          setCardPreviewStudent(s);
+                                        }}
+                                        className="p-1.5 rounded-lg border border-[#DFD2BA] bg-white hover:bg-[#F4ECE0] text-[#5C1616] cursor-pointer"
+                                        title={pickText(lang, 'የፊትና ኋላ መታወቂያ እይ', 'View Front & Back ID Card')}
+                                        aria-label={`View ID card for ${s.fullName}`}
+                                      >
+                                        <QrCode className="w-4 h-4" />
+                                      </button>
 
-                      {/* Server-Rendered PNG Export */}
-                      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <div className="text-xs font-semibold text-[#3D2314]">
-                              Server-Rendered PNG ID Card (Ethiopic + DejaVuSans Fonts)
-                            </div>
-                            <div className="text-[11px] text-[#6D4422]">
-                              Crisp 1012px PNG output ready for Telegram delivery or single-card download
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {(['front', 'back', 'combined'] as const).map((side) => (
-                              <button
-                                key={side}
-                                type="button"
-                                disabled={pngLoading}
-                                onClick={() => handleGeneratePngPreview(side)}
-                                className="px-3 py-1.5 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] text-[#FAF6EE] rounded-lg cursor-pointer capitalize"
-                              >
-                                Render {side} PNG
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        {pngPreviewUrl && (
-                          <div className="space-y-2 pt-2">
-                            <img
-                              src={pngPreviewUrl}
-                              alt="Rendered PNG ID Card"
-                              className="w-full max-w-xl rounded-lg border border-[#C5933A]"
-                            />
-                            <a
-                              href={pngPreviewUrl}
-                              download={`${selectedCardStudent.idNumber}.png`}
-                              className="inline-block px-3 py-1.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] rounded-lg hover:bg-[#F4ECE0]"
-                            >
-                              Download PNG File
-                            </a>
-                          </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          flushSync(() => {
+                                            setSelectedCardStudentId(s.id);
+                                            setPrintScope('selected-one');
+                                            setPrintSideMode('front-then-back');
+                                          });
+                                          window.print();
+                                        }}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#C5933A] bg-[#FAF6EE] hover:bg-[#5C1616] hover:text-white text-[#9A6B16] cursor-pointer transition-colors"
+                                        title={pickText(
+                                          lang,
+                                          'የዚህን ተማሪ ፊት እና ኋላ መታወቂያ አትም',
+                                          'Print 1 student (Front & Back)'
+                                        )}
+                                      >
+                                        <Printer className="w-3.5 h-3.5" />
+                                        <span>{pickText(lang, 'መታወቂያ አትም', 'Print ID')}</span>
+                                      </button>
+
+                                      {(user.role === 'admin' || user.role === 'super_admin') && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => openEditModal(s)}
+                                            className="p-1.5 rounded-lg text-[#6D4422] hover:bg-[#F4ECE0] hover:text-[#5C1616] cursor-pointer"
+                                            title={pickText(lang, 'አስተካክል', 'Edit student')}
+                                            aria-label={`Edit ${s.fullName}`}
+                                          >
+                                            <Pencil className="w-4 h-4" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteStudent(s.id)}
+                                            className="p-1.5 rounded-lg text-[#6D4422] hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                                            title={pickText(lang, 'ሰርዝ', 'Delete student')}
+                                            aria-label={`Delete ${s.fullName}`}
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="px-4 py-2.5 border-t border-[#DFD2BA] bg-[#F4ECE0]/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D4422]">
+                      <span>
+                        {pickText(
+                          lang,
+                          `ገጽ ${safeCardPage} ከ ${cardTotalPages} (በገጽ 10 · ጠቅላላ ${filteredCardStudents.length} የጸደቁ)`,
+                          `Page ${safeCardPage} of ${cardTotalPages} (10 per page · ${filteredCardStudents.length} approved)`
                         )}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeCardPage <= 1}
+                          onClick={() => setIdCardPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          {pickText(lang, 'ቀዳሚ', 'Prev')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeCardPage >= cardTotalPages}
+                          onClick={() => setIdCardPage((p) => Math.min(cardTotalPages, p + 1))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
+                        >
+                          {pickText(lang, 'ቀጣይ', 'Next')}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                  )}
+                  </div>
                 </>
               )}
             </div>
@@ -2667,6 +2597,100 @@ export function AdminPortal() {
                 >
                   {pickText(lang, 'ዝጋ', 'Close')}
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ID Card Front & Back Modal (Opens when clicking any approved student row or QR button) */}
+      {cardPreviewStudent && (
+        <div
+          onClick={() => setCardPreviewStudent(null)}
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl rounded-2xl border border-[#C5933A] bg-[#FAF6EE] overflow-hidden my-8"
+          >
+            <div className="px-5 py-3.5 bg-[#5C1616] text-[#FAF6EE] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-editorial text-lg font-bold">{cardPreviewStudent.fullName}</h3>
+                <div className="font-mono-tabular text-xs text-[#E8C784]">
+                  {cardPreviewStudent.idNumber} · {pickText(lang, 'ያጸደቀው', 'Approved By')}:{' '}
+                  {cardPreviewStudent.approvedBy || 'Admin'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    flushSync(() => {
+                      setSelectedCardStudentId(cardPreviewStudent.id);
+                      setPrintScope('selected-one');
+                      setPrintSideMode('front-then-back');
+                    });
+                    window.print();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#C5933A] hover:bg-[#b2812e] text-[#3D2314] rounded-lg cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{pickText(lang, 'አትም / PDF (ፊት እና ኋላ)', 'Print / PDF (Both Sides)')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardPreviewStudent(null)}
+                  className="text-[#FAF6EE] hover:text-[#E8C784] cursor-pointer"
+                  aria-label="Close ID card preview"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-5">
+              <DigitalIdCard student={cardPreviewStudent} lang={lang} mode="both" />
+
+              <div className="rounded-xl border border-[#DFD2BA] bg-[#F4ECE0] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#3D2314]">
+                      Server-Rendered PNG ID Card (Ethiopic + DejaVuSans Fonts)
+                    </div>
+                    <div className="text-[11px] text-[#6D4422]">
+                      Crisp 1012px PNG output ready for Telegram delivery or single-card download
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(['front', 'back', 'combined'] as const).map((side) => (
+                      <button
+                        key={side}
+                        type="button"
+                        disabled={pngLoading}
+                        onClick={() => handleGeneratePngPreview(side, cardPreviewStudent.id)}
+                        className="px-3 py-1.5 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] text-[#FAF6EE] rounded-lg cursor-pointer capitalize"
+                      >
+                        Render {side} PNG
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {pngPreviewUrl && (
+                  <div className="space-y-2 pt-2">
+                    <img
+                      src={pngPreviewUrl}
+                      alt="Rendered PNG ID Card"
+                      className="w-full max-w-xl rounded-lg border border-[#C5933A]"
+                    />
+                    <a
+                      href={pngPreviewUrl}
+                      download={`${cardPreviewStudent.idNumber}.png`}
+                      className="inline-block px-3 py-1.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] rounded-lg hover:bg-[#FAF6EE]"
+                    >
+                      Download PNG File
+                    </a>
+                  </div>
+                )}
               </div>
             </div>
           </div>
