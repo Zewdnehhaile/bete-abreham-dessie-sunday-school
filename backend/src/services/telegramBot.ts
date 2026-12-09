@@ -6,6 +6,7 @@ import {
   KeyboardButton,
   Message,
   ReplyKeyboardMarkup,
+  Update,
 } from 'node-telegram-bot-api/node';
 import { DEPARTMENTS, DepartmentCode, StudentEditableFields, StudentRecord } from '../types.js';
 import { MAX_PHOTO_BYTES } from '../utils/crypto.js';
@@ -30,10 +31,18 @@ import {
 } from './datastore.js';
 import { compressPhotoBufferToDataUrl, generateStudentIdCardPng } from './idCardGenerator.js';
 
+export type TelegramBotMode = 'webhook' | 'polling' | 'paused_webhook_active' | 'inactive';
+
 let botInstance: Bot | null = null;
 let botStarted = false;
+let webhookActive = false;
+let pausedForWebhook = false;
+let botMode: TelegramBotMode = 'inactive';
+let pollingRetryTimer: NodeJS.Timeout | null = null;
+let lastHealthHealCheck = 0;
 const inFlightRegistrations = new Set<string>();
 const processedMediaGroups = new Set<string>();
+const processedWebhookUpdates = new Map<number, number>();
 
 const VALID_DEPARTMENTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
 
@@ -78,8 +87,77 @@ function matchMenuAction(text: string): MenuActionKey | null {
   return null;
 }
 
+function getWebhookBaseUrl(): string {
+  const raw = (process.env.TELEGRAM_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  return raw.startsWith('https://') ? raw : '';
+}
+
+function getWebhookSecretToken(botToken: string): string {
+  return crypto
+    .createHmac('sha256', botToken)
+    .update('bete-abreham-telegram-webhook-v1')
+    .digest('hex')
+    .slice(0, 48);
+}
+
+function timingSafeCompare(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function getTelegramBotMode(): TelegramBotMode {
+  if (!botInstance) return 'inactive';
+  if (webhookActive) return 'webhook';
+  if (botMode === 'paused_webhook_active') return 'paused_webhook_active';
+  return botInstance.isRunning() ? 'polling' : 'inactive';
+}
+
 export function isTelegramBotActive(): boolean {
-  return Boolean(botInstance);
+  if (!botInstance) return false;
+  return webhookActive || botInstance.isRunning();
+}
+
+export async function handleTelegramWebhookRequest(
+  secretHeader: string | undefined,
+  update: unknown
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botInstance || !token) {
+    return { status: 503, body: { ok: false, error: 'Telegram bot is not initialized.' } };
+  }
+
+  const expectedSecret = getWebhookSecretToken(token);
+  if (!secretHeader || !timingSafeCompare(secretHeader, expectedSecret)) {
+    return { status: 401, body: { ok: false, error: 'Invalid Telegram webhook secret.' } };
+  }
+
+  if (!update || typeof update !== 'object' || typeof (update as Update).update_id !== 'number') {
+    return { status: 400, body: { ok: false, error: 'Invalid Telegram update payload.' } };
+  }
+
+  const typedUpdate = update as Update;
+  const now = Date.now();
+  const seenAt = processedWebhookUpdates.get(typedUpdate.update_id);
+  if (seenAt && now - seenAt < 5 * 60_000) {
+    return { status: 200, body: { ok: true, deduplicated: true } };
+  }
+
+  processedWebhookUpdates.set(typedUpdate.update_id, now);
+  if (processedWebhookUpdates.size > 500) {
+    for (const [id, ts] of processedWebhookUpdates.entries()) {
+      if (now - ts >= 5 * 60_000) processedWebhookUpdates.delete(id);
+    }
+  }
+
+  void botInstance.handleUpdate(typedUpdate).catch((err) => {
+    console.error('[telegram] webhook handleUpdate error:', (err as Error).message);
+  });
+
+  return { status: 200, body: { ok: true } };
 }
 
 export async function sendTelegramMessage(
@@ -279,7 +357,7 @@ export function startTelegramBot(): void {
 
   const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) {
-    console.warn('[telegram] TELEGRAM_BOT_TOKEN is not set. Telegram bot polling is paused until configured.');
+    console.warn('[telegram] TELEGRAM_BOT_TOKEN is not set. Telegram bot is paused until configured.');
     return;
   }
 
@@ -287,7 +365,6 @@ export function startTelegramBot(): void {
   botInstance = bot;
 
   clearStaleBotDescriptions(bot);
-  console.log('[telegram] @BeteAbrehamRegistrationBot polling started.');
 
   const getIsAdmin = async (telegramId: string): Promise<boolean> => {
     const adminUser = await findAdminByTelegramId(telegramId);
@@ -1381,9 +1458,97 @@ export function startTelegramBot(): void {
     }
   });
 
-  bot.startPolling().catch((err) => {
-    console.error('[telegram] Polling stopped:', (err as Error).message);
-  });
+  const webhookBaseUrl = getWebhookBaseUrl();
+  if (webhookBaseUrl) {
+    void configureWebhookWithRetry(bot, webhookBaseUrl, token, 0);
+  } else {
+    void runPollingLoop(bot, 0);
+  }
+}
+
+async function configureWebhookWithRetry(
+  bot: Bot,
+  webhookBaseUrl: string,
+  botToken: string,
+  attempt: number
+): Promise<void> {
+  const webhookUrl = `${webhookBaseUrl}/api/telegram/webhook`;
+  const secretToken = getWebhookSecretToken(botToken);
+  try {
+    await bot.api.setWebhook({
+      url: webhookUrl,
+      secret_token: secretToken,
+      drop_pending_updates: false,
+    });
+    webhookActive = true;
+    botMode = 'webhook';
+    console.log(`[telegram] Webhook active at ${webhookUrl}`);
+  } catch (err) {
+    webhookActive = false;
+    const msg = (err as Error).message || String(err);
+    const delayMs = Math.min(30_000, 5_000 * Math.pow(2, attempt));
+    console.error(`[telegram] Failed to set webhook (${msg}); retrying in ${delayMs / 1000}s...`);
+    setTimeout(() => {
+      void configureWebhookWithRetry(bot, webhookBaseUrl, botToken, Math.min(attempt + 1, 4));
+    }, delayMs);
+  }
+}
+
+async function runPollingLoop(bot: Bot, attempt: number): Promise<void> {
+  if (webhookActive || pausedForWebhook) return;
+  try {
+    botMode = 'polling';
+    console.log(
+      attempt === 0
+        ? '[telegram] @BeteAbrehamRegistrationBot polling started.'
+        : `[telegram] Restarting Telegram polling (attempt ${attempt + 1})...`
+    );
+    await bot.startPolling(undefined, {
+      maxConflictRetries: 20,
+      conflictRetryDelayMs: 5_000,
+    });
+    if (pausedForWebhook || webhookActive) return;
+  } catch (err) {
+    const msg = (err as Error).message || String(err);
+    if (msg.includes("can't use getUpdates method while webhook is active")) {
+      pausedForWebhook = true;
+      botMode = 'paused_webhook_active';
+      console.warn(
+        '[telegram] Production webhook is active on Telegram; pausing local polling so webhook stays intact.'
+      );
+      return;
+    }
+    console.error('[telegram] Polling stopped:', msg);
+  }
+
+  botMode = 'inactive';
+  const delayMs = Math.min(30_000, 5_000 * Math.pow(2, Math.min(attempt, 3)));
+  if (pollingRetryTimer) clearTimeout(pollingRetryTimer);
+  pollingRetryTimer = setTimeout(() => {
+    pollingRetryTimer = null;
+    void runPollingLoop(bot, attempt + 1);
+  }, delayMs);
+}
+
+export function ensureTelegramBotRunning(): void {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token || !botInstance) return;
+
+  const now = Date.now();
+  if (now - lastHealthHealCheck < 30_000) return;
+  lastHealthHealCheck = now;
+
+  const webhookBaseUrl = getWebhookBaseUrl();
+  if (webhookBaseUrl) {
+    if (!webhookActive) {
+      void configureWebhookWithRetry(botInstance, webhookBaseUrl, token, 0);
+    }
+    return;
+  }
+
+  if (!pausedForWebhook && !botInstance.isRunning() && !pollingRetryTimer) {
+    void runPollingLoop(botInstance, 0);
+  }
 }
 
 async function queueStudentPendingEdit(

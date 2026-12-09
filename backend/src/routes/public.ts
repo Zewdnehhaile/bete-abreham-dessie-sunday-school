@@ -6,7 +6,12 @@ import {
   getPublicSiteConfig,
   listAlumniMemories,
 } from '../services/datastore.js';
-import { isTelegramBotActive } from '../services/telegramBot.js';
+import {
+  ensureTelegramBotRunning,
+  getTelegramBotMode,
+  handleTelegramWebhookRequest,
+  isTelegramBotActive,
+} from '../services/telegramBot.js';
 import { realtimeBus, RealtimeTopic } from '../services/realtimeBus.js';
 import { validatePhotoDataUrl } from '../utils/crypto.js';
 
@@ -14,13 +19,21 @@ const router = Router();
 const VALID_DEPTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
 
 router.get('/health', (_req, res) => {
+  ensureTelegramBotRunning();
   res.json({
     ok: true,
     datastore: getDatastoreMode(),
     telegramBotActive: isTelegramBotActive(),
+    botMode: getTelegramBotMode(),
     sse: true,
     timestamp: new Date().toISOString(),
   });
+});
+
+router.post('/telegram/webhook', async (req, res) => {
+  const secretHeader = req.header('X-Telegram-Bot-Api-Secret-Token');
+  const result = await handleTelegramWebhookRequest(secretHeader, req.body);
+  res.status(result.status).json(result.body);
 });
 
 router.get('/public/stream', (req, res) => {
