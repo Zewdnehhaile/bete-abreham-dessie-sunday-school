@@ -692,16 +692,47 @@ export function AdminPortal() {
       });
       if (user) await loadWorkspaceData(user);
     } catch (err) {
-      setStatusBanner((err as Error).message);
+      const msg = (err as Error).message || '';
+      if (msg.includes('404')) {
+        try {
+          const target = tickets.find((t) => t.id === id);
+          const fallbackReply =
+            target?.adminReply?.trim() ||
+            pickText(lang, 'በአስተዳዳሪ ተዘግቷል።', 'Closed by administrator.');
+          await apiFetch(`/api/admin/tickets/${id}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ replyText: fallbackReply, status: 'closed' }),
+          });
+          setStatusBanner(pickText(lang, 'ጥያቄው ተዘግቷል።', 'Ticket marked closed.'));
+          if (user) await loadWorkspaceData(user);
+          return;
+        } catch (fallbackErr) {
+          setStatusBanner((fallbackErr as Error).message);
+          return;
+        }
+      }
+      setStatusBanner(msg);
     }
   };
 
   const handleDeleteTicket = async (id: string) => {
     try {
       await apiFetch(`/api/admin/tickets/${id}`, { method: 'DELETE' });
+      setStatusBanner(pickText(lang, 'ጥያቄው ተሰርዟል።', 'Ticket deleted.'));
       if (user) await loadWorkspaceData(user);
     } catch (err) {
-      setStatusBanner((err as Error).message);
+      const msg = (err as Error).message || '';
+      if (msg.includes('404')) {
+        setStatusBanner(
+          pickText(
+            lang,
+            'የሰርቨር ማዘመን (Render Deploy) ገና አልተጠናቀቀም። እባክዎ Render ላይ Deploy ያድርጉ ወይም "ዝጋ" የሚለውን ይጠቀሙ።',
+            'Backend deploy is still updating for Delete. Please deploy latest main on Render or use Mark Closed.'
+          )
+        );
+        return;
+      }
+      setStatusBanner(msg);
     }
   };
 
