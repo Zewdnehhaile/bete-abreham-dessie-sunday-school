@@ -18,6 +18,7 @@ router.get('/health', (_req, res) => {
     ok: true,
     datastore: getDatastoreMode(),
     telegramBotActive: isTelegramBotActive(),
+    sse: true,
     timestamp: new Date().toISOString(),
   });
 });

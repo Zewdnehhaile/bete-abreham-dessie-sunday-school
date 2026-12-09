@@ -103,6 +103,25 @@ export async function compressImageFileToDataUrl(file: File, maxDimension = 640)
   }
 }
 
+let sseCapablePromise: Promise<boolean> | null = null;
+let sseCapableCheckedAt = 0;
+
+async function isSseSupported(): Promise<boolean> {
+  const now = Date.now();
+  if (sseCapablePromise && now - sseCapableCheckedAt < 60_000) {
+    return sseCapablePromise;
+  }
+  sseCapableCheckedAt = now;
+  sseCapablePromise = fetch(buildApiUrl('/api/health'), { credentials: 'include' })
+    .then(async (res) => {
+      if (!res.ok) return false;
+      const data = (await res.json().catch(() => null)) as { sse?: boolean } | null;
+      return Boolean(data?.sse);
+    })
+    .catch(() => false);
+  return sseCapablePromise;
+}
+
 export function subscribeSse(
   path: string,
   onEvent: (payload: { topic: string; timestamp?: number }) => void
@@ -113,6 +132,9 @@ export function subscribeSse(
 
   const connect = async () => {
     if (closed) return;
+    const supported = await isSseSupported();
+    if (!supported || closed) return;
+
     controller = new AbortController();
     const headers = new Headers();
     headers.set('Accept', 'text/event-stream');
@@ -126,6 +148,10 @@ export function subscribeSse(
         credentials: 'include',
         signal: controller.signal,
       });
+      if (res.status === 404 || res.status === 401 || res.status === 403) {
+        closed = true;
+        return;
+      }
       if (!res.ok || !res.body) {
         throw new Error(`SSE HTTP ${res.status}`);
       }
@@ -160,7 +186,7 @@ export function subscribeSse(
     }
 
     if (!closed) {
-      retryTimer = window.setTimeout(connect, 3500);
+      retryTimer = window.setTimeout(connect, 5000);
     }
   };
 

@@ -322,8 +322,16 @@ router.post('/telegram', async (req, res) => {
   }
 });
 
-router.get('/me', requireAuth, (req, res) => {
-  res.json({ user: req.authUser });
+router.get('/me', (req, res, next) => {
+  const hasAuthHeader = Boolean(req.headers.authorization?.startsWith('Bearer '));
+  const hasCookie = Boolean(req.cookies?.ba_session);
+  if (!hasAuthHeader && !hasCookie) {
+    res.json({ user: null });
+    return;
+  }
+  void requireAuth(req, res, () => {
+    res.json({ user: req.authUser || null });
+  }).catch(next);
 });
 
 router.post('/logout', (req, res) => {

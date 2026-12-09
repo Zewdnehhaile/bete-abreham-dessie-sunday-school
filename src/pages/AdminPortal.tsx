@@ -354,6 +354,61 @@ export function AdminPortal() {
     });
   }, [students, deptFilter, statusFilter, searchQuery]);
 
+  const selectedCardStudent = students.find((s) => s.id === selectedCardStudentId) || students[0] || null;
+
+  const filteredCardStudents = useMemo(() => {
+    return students.filter((s) => {
+      if (idCardStatusFilter !== 'ALL' && s.status !== idCardStatusFilter) return false;
+      if (idCardSearch.trim()) {
+        const q = idCardSearch.toLowerCase();
+        return (
+          s.fullName.toLowerCase().includes(q) ||
+          s.idNumber.toLowerCase().includes(q) ||
+          s.department.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [students, idCardSearch, idCardStatusFilter]);
+
+  const printTargetStudents = useMemo(() => {
+    if (printScope === 'selected-one') {
+      return selectedCardStudent ? [selectedCardStudent] : [];
+    }
+    if (selectedPrintIds.length > 0) {
+      return students.filter((s) => selectedPrintIds.includes(s.id));
+    }
+    return filteredCardStudents;
+  }, [printScope, selectedCardStudent, selectedPrintIds, students, filteredCardStudents]);
+
+  // Build print pages strictly matching: 1 side per page, max 2 students per PDF page
+  const printSheets = useMemo(() => {
+    const pages: Array<{ pageNumber: number; side: 'front' | 'back'; students: StudentRecord[] }> = [];
+    if (printScope === 'selected-one' && printTargetStudents.length === 1) {
+      const target = printTargetStudents[0];
+      if (printSideMode === 'front-only' || printSideMode === 'front-then-back') {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: [target] });
+      }
+      if (printSideMode === 'back-only' || printSideMode === 'front-then-back') {
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: [target] });
+      }
+      return pages;
+    }
+
+    for (let i = 0; i < printTargetStudents.length; i += 2) {
+      const pair = printTargetStudents.slice(i, i + 2);
+      if (printSideMode === 'front-only') {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
+      } else if (printSideMode === 'back-only') {
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
+      } else {
+        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
+        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
+      }
+    }
+    return pages;
+  }, [printTargetStudents, printScope, printSideMode]);
+
   const openEnrollModal = () => {
     setEditingStudent(null);
     setFormFullName('');
@@ -712,61 +767,6 @@ export function AdminPortal() {
       </div>
     );
   }
-
-  const selectedCardStudent = students.find((s) => s.id === selectedCardStudentId) || students[0] || null;
-
-  const filteredCardStudents = useMemo(() => {
-    return students.filter((s) => {
-      if (idCardStatusFilter !== 'ALL' && s.status !== idCardStatusFilter) return false;
-      if (idCardSearch.trim()) {
-        const q = idCardSearch.toLowerCase();
-        return (
-          s.fullName.toLowerCase().includes(q) ||
-          s.idNumber.toLowerCase().includes(q) ||
-          s.department.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [students, idCardSearch, idCardStatusFilter]);
-
-  const printTargetStudents = useMemo(() => {
-    if (printScope === 'selected-one') {
-      return selectedCardStudent ? [selectedCardStudent] : [];
-    }
-    if (selectedPrintIds.length > 0) {
-      return students.filter((s) => selectedPrintIds.includes(s.id));
-    }
-    return filteredCardStudents;
-  }, [printScope, selectedCardStudent, selectedPrintIds, students, filteredCardStudents]);
-
-  // Build print pages strictly matching: 1 side per page, max 2 students per PDF page
-  const printSheets = useMemo(() => {
-    const pages: Array<{ pageNumber: number; side: 'front' | 'back'; students: StudentRecord[] }> = [];
-    if (printScope === 'selected-one' && printTargetStudents.length === 1) {
-      const target = printTargetStudents[0];
-      if (printSideMode === 'front-only' || printSideMode === 'front-then-back') {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: [target] });
-      }
-      if (printSideMode === 'back-only' || printSideMode === 'front-then-back') {
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: [target] });
-      }
-      return pages;
-    }
-
-    for (let i = 0; i < printTargetStudents.length; i += 2) {
-      const pair = printTargetStudents.slice(i, i + 2);
-      if (printSideMode === 'front-only') {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
-      } else if (printSideMode === 'back-only') {
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
-      } else {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
-      }
-    }
-    return pages;
-  }, [printTargetStudents, printScope, printSideMode]);
 
   const navItems: Array<{ id: AdminTab; labelAm: string; labelEn: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'overview', labelAm: 'ማጠቃለያ', labelEn: 'Overview', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
