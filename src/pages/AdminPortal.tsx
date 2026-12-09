@@ -144,8 +144,9 @@ export function AdminPortal() {
   const [formEmergency, setFormEmergency] = useState('');
   const [formTelegramId, setFormTelegramId] = useState('');
   const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('');
+  const [savingStudent, setSavingStudent] = useState(false);
 
-  // ID Card Studio & 2-Up PDF Print Studio state (Approved-only clean table + Front & Back modal)
+  // ID Card Studio & PDF Print Studio state (Approved-only clean table + Front & Back modal + 1-student/page both-sides PDF)
   const [selectedCardStudentId, setSelectedCardStudentId] = useState<string>('');
   const [cardPreviewStudent, setCardPreviewStudent] = useState<StudentRecord | null>(null);
   const [idCardDeptFilter, setIdCardDeptFilter] = useState<string>('ALL');
@@ -153,7 +154,7 @@ export function AdminPortal() {
   const [idCardPage, setIdCardPage] = useState(1);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [printScope, setPrintScope] = useState<'selected-one' | 'batch'>('batch');
-  const [printSideMode, setPrintSideMode] = useState<'front-only' | 'back-only' | 'front-then-back'>('front-only');
+  const [printSideMode, setPrintSideMode] = useState<'both-on-one-page' | 'front-only' | 'back-only'>('both-on-one-page');
   const [pngPreviewUrl, setPngPreviewUrl] = useState<string | null>(null);
   const [pngLoading, setPngLoading] = useState(false);
 
@@ -453,31 +454,34 @@ export function AdminPortal() {
   }, [printScope, selectedCardStudent, selectedPrintIds, approvedStudents, filteredCardStudents]);
 
   // Build print pages strictly matching:
-  // - Single selected student: Both Front & Back sides cleanly
-  // - Batch (Print All / Checked): 1 side per page, max 2 students per PDF page
+  // - both-on-one-page (Single or Batch All/Checked): 1 student per page with BOTH Front & Back on the same page
+  // - front-only / back-only: 1 side per page, max 2 students per PDF page
   const printSheets = useMemo(() => {
-    const pages: Array<{ pageNumber: number; side: 'front' | 'back'; students: StudentRecord[] }> = [];
+    const pages: Array<{ pageNumber: number; side: 'both' | 'front' | 'back'; students: StudentRecord[] }> = [];
+    if (printSideMode === 'both-on-one-page') {
+      for (const st of printTargetStudents) {
+        pages.push({ pageNumber: pages.length + 1, side: 'both', students: [st] });
+      }
+      return pages;
+    }
+
     if (printScope === 'selected-one' && printTargetStudents.length === 1) {
       const target = printTargetStudents[0];
-      if (printSideMode === 'front-only' || printSideMode === 'front-then-back') {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: [target] });
-      }
-      if (printSideMode === 'back-only' || printSideMode === 'front-then-back') {
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: [target] });
-      }
+      pages.push({
+        pageNumber: 1,
+        side: printSideMode === 'back-only' ? 'back' : 'front',
+        students: [target],
+      });
       return pages;
     }
 
     for (let i = 0; i < printTargetStudents.length; i += 2) {
       const pair = printTargetStudents.slice(i, i + 2);
-      if (printSideMode === 'front-only') {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
-      } else if (printSideMode === 'back-only') {
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
-      } else {
-        pages.push({ pageNumber: pages.length + 1, side: 'front', students: pair });
-        pages.push({ pageNumber: pages.length + 1, side: 'back', students: pair });
-      }
+      pages.push({
+        pageNumber: pages.length + 1,
+        side: printSideMode === 'back-only' ? 'back' : 'front',
+        students: pair,
+      });
     }
     return pages;
   }, [printTargetStudents, printScope, printSideMode]);
@@ -554,6 +558,8 @@ export function AdminPortal() {
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingStudent) return;
+    setSavingStudent(true);
     try {
       const payload = {
         fullName: formFullName,
@@ -585,6 +591,8 @@ export function AdminPortal() {
       if (user) await loadWorkspaceData(user);
     } catch (err) {
       setStatusBanner((err as Error).message);
+    } finally {
+      setSavingStudent(false);
     }
   };
 
@@ -640,6 +648,17 @@ export function AdminPortal() {
       );
       setStatusBanner(`Checked in ${res.student.fullName} (${res.student.idNumber}) · ${res.record.sessionLabel}`);
       setManualIdInput('');
+      if (user) await loadWorkspaceData(user);
+    } catch (err) {
+      setStatusBanner((err as Error).message);
+    }
+  };
+
+  const handleDeleteAttendance = async (id: string) => {
+    try {
+      await apiFetch(`/api/admin/attendance/${id}`, { method: 'DELETE' });
+      setAttendance((prev) => prev.filter((item) => item.id !== id));
+      setStatusBanner(pickText(lang, 'የመገኘት መዝገብ ተሰርዟል።', 'Attendance record deleted.'));
       if (user) await loadWorkspaceData(user);
     } catch (err) {
       setStatusBanner((err as Error).message);
@@ -1529,7 +1548,7 @@ export function AdminPortal() {
                         onClick={() => {
                           flushSync(() => {
                             setPrintScope('batch');
-                            setPrintSideMode('front-only');
+                            setPrintSideMode('both-on-one-page');
                           });
                           window.print();
                         }}
@@ -1540,15 +1559,30 @@ export function AdminPortal() {
                           {selectedPrintIds.length > 0
                             ? pickText(
                                 lang,
-                                `የተመረጡትን አትም · ፊት ብቻ 2/ገጽ (${selectedPrintIds.length})`,
-                                `Print Checked · Front Only 2/Page (${selectedPrintIds.length})`
+                                `የተመረጡትን አውርድ / አትም · ፊትና ኋላ 1/ገጽ (${selectedPrintIds.length})`,
+                                `Download / Print Checked · Both Sides 1/Page (${selectedPrintIds.length})`
                               )
                             : pickText(
                                 lang,
-                                `ሁሉንም አትም · ፊት ብቻ 2/ገጽ (${filteredCardStudents.length})`,
-                                `Print All · Front Only 2/Page (${filteredCardStudents.length})`
+                                `ሁሉንም አውርድ / አትም · ፊትና ኋላ 1/ገጽ (${filteredCardStudents.length})`,
+                                `Download / Print All · Both Sides 1/Page (${filteredCardStudents.length})`
                               )}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredCardStudents.length === 0}
+                        onClick={() => {
+                          flushSync(() => {
+                            setPrintScope('batch');
+                            setPrintSideMode('front-only');
+                          });
+                          window.print();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#C5933A] bg-white hover:bg-[#F4ECE0] disabled:opacity-50 text-[#5C1616] rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{pickText(lang, 'ፊት ብቻ (2/ገጽ)', 'Front Only (2/Page)')}</span>
                       </button>
                       <button
                         type="button"
@@ -1724,7 +1758,7 @@ export function AdminPortal() {
                                           flushSync(() => {
                                             setSelectedCardStudentId(s.id);
                                             setPrintScope('selected-one');
-                                            setPrintSideMode('front-then-back');
+                                            setPrintSideMode('both-on-one-page');
                                           });
                                           window.print();
                                         }}
@@ -1974,12 +2008,13 @@ export function AdminPortal() {
                         <th className="py-2.5 px-3">Student</th>
                         <th className="py-2.5 px-3">Dept</th>
                         <th className="py-2.5 px-3">Session / Method</th>
+                        <th className="py-2.5 px-3 text-right">{pickText(lang, 'ሰርዝ', 'Actions')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#DFD2BA]">
                       {pagedAttendance.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-8 text-center text-[#6D4422]">
+                          <td colSpan={6} className="py-8 text-center text-[#6D4422]">
                             No attendance check-ins recorded yet.
                           </td>
                         </tr>
@@ -1995,6 +2030,17 @@ export function AdminPortal() {
                             <td className="py-2 px-3 font-mono-tabular">{a.department}</td>
                             <td className="py-2 px-3">
                               {a.sessionLabel} · {a.method.toUpperCase()}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAttendance(a.id)}
+                                className="p-1.5 rounded text-[#5C1616] hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                                title={pickText(lang, 'መዝገብ ሰርዝ', 'Delete attendance record')}
+                                aria-label={`Delete attendance for ${a.studentName}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </td>
                           </tr>
                         ))
@@ -2430,9 +2476,14 @@ export function AdminPortal() {
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold bg-[#5C1616] text-white rounded-lg cursor-pointer"
+                disabled={savingStudent}
+                className="px-4 py-2 text-xs font-semibold bg-[#5C1616] disabled:opacity-50 text-white rounded-lg cursor-pointer"
               >
-                {editingStudent ? 'Save Changes' : 'Enroll Student'}
+                {savingStudent
+                  ? pickText(lang, 'በማስቀመጥ ላይ...', 'Saving...')
+                  : editingStudent
+                    ? 'Save Changes'
+                    : 'Enroll Student'}
               </button>
             </div>
           </form>
@@ -2628,7 +2679,7 @@ export function AdminPortal() {
                     flushSync(() => {
                       setSelectedCardStudentId(cardPreviewStudent.id);
                       setPrintScope('selected-one');
-                      setPrintSideMode('front-then-back');
+                      setPrintSideMode('both-on-one-page');
                     });
                     window.print();
                   }}
@@ -2730,35 +2781,54 @@ export function AdminPortal() {
       )}
     </div>
 
-    {/* Dedicated Print-to-PDF A4 Sheet Layer (Strictly 2 Students / Page, 1 Side / Sheet) */}
+    {/* Dedicated Print-to-PDF A4 Sheet Layer (1 Student Front+Back on 1 Page, or 2-Up Single-Side) */}
     <div className="hidden print:block bg-white text-[#3D2314]">
       {printSheets.map((sheet) => (
         <div
           key={`print-${sheet.pageNumber}-${sheet.side}`}
-          className="print-sheet-page w-full max-w-[185mm] mx-auto py-2 space-y-5"
+          className="print-sheet-page w-full max-w-[185mm] mx-auto py-2 space-y-4"
         >
           <div className="flex items-center justify-between border-b border-[#DFD2BA] pb-1.5 text-[10px] text-[#6D4422]">
             <span className="font-semibold text-[#5C1616]">
               Bete Abreham Sunday School · Dessie Cathedral (Official Member ID Print)
             </span>
             <span className="font-mono-tabular uppercase">
-              Page {sheet.pageNumber} · {sheet.side} Side ({sheet.students.length} student
-              {sheet.students.length > 1 ? 's' : ''})
+              Page {sheet.pageNumber} ·{' '}
+              {sheet.side === 'both'
+                ? `${sheet.students[0]?.idNumber || ''} · Front & Back`
+                : `${sheet.side} Side (${sheet.students.length} student${sheet.students.length > 1 ? 's' : ''})`}
             </span>
           </div>
 
-          <div className="space-y-6">
-            {sheet.students.map((st) => (
-              <div key={st.id} className="max-w-[140mm] mx-auto">
-                <DigitalIdCard
-                  student={st}
-                  lang={lang}
-                  mode={sheet.side === 'front' ? 'front-only' : 'back-only'}
-                  compact
-                />
+          {sheet.side === 'both' && sheet.students[0] ? (
+            <div className="max-w-[138mm] mx-auto space-y-4">
+              <div>
+                <div className="text-[10px] font-semibold text-[#6D4422] mb-1 uppercase">
+                  Front Side / የፊት ገጽ
+                </div>
+                <DigitalIdCard student={sheet.students[0]} lang={lang} mode="front-only" compact />
               </div>
-            ))}
-          </div>
+              <div className="border-t border-dashed border-[#C5933A]/70 pt-3">
+                <div className="text-[10px] font-semibold text-[#6D4422] mb-1 uppercase">
+                  Back Side (QR) / የኋላ ገጽ
+                </div>
+                <DigitalIdCard student={sheet.students[0]} lang={lang} mode="back-only" compact />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {sheet.students.map((st) => (
+                <div key={st.id} className="max-w-[140mm] mx-auto">
+                  <DigitalIdCard
+                    student={st}
+                    lang={lang}
+                    mode={sheet.side === 'front' ? 'front-only' : 'back-only'}
+                    compact
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ))}
     </div>

@@ -13,6 +13,7 @@ import {
   BotWizardSession,
   createStudent,
   createSupportTicket,
+  DuplicateStudentError,
   findAdminByTelegramId,
   findRecentDuplicateTicket,
   findStudentByVerifiedPhone,
@@ -31,6 +32,8 @@ import { compressPhotoBufferToDataUrl, generateStudentIdCardPng } from './idCard
 
 let botInstance: Bot | null = null;
 let botStarted = false;
+const inFlightRegistrations = new Set<string>();
+const processedMediaGroups = new Set<string>();
 
 const VALID_DEPARTMENTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
 
@@ -652,6 +655,21 @@ export function startTelegramBot(): void {
     }
 
     if (actionKey === 'REGISTER') {
+      const existingOwned = await findStudentsByTelegramId(telegramId);
+      if (existingOwned.length > 0) {
+        await resetSessionToIdle(session);
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            session.lang,
+            `ℹ️ በዚህ የቴሌግራም መለያ ቀደም ሲል የተመዘገበ መረጃ አለ (${existingOwned[0].idNumber})። ሁለት ጊዜ መመዝገብ አይቻልም፤ ለማስተካከል ከታች "✏️ መረጃ አስተካክል" ይምረጡ።`,
+            `ℹ️ You are already registered with this Telegram account (${existingOwned[0].idNumber}). Duplicate registrations are not allowed — tap "✏️ Edit Profile" below if you need changes.`
+          ),
+          reply_markup: mainReplyMarkup(session.lang, isAdmin),
+        });
+        return;
+      }
+
       session.flow = 'register';
       session.step = 1;
       session.data = { telegramUsername: username };
@@ -992,6 +1010,20 @@ export function startTelegramBot(): void {
       }
 
       if (session.flow === 'register' && session.step === 6) {
+        const existingPhoneMatches = await findStudentByVerifiedPhone(msg.contact.phone_number);
+        if (existingPhoneMatches.length > 0) {
+          await resetSessionToIdle(session);
+          await bot.api.sendMessage({
+            chat_id: chatId,
+            text: t(
+              session.lang,
+              `ℹ️ ይህ ስልክ ቁጥር (${existingPhoneMatches[0].idNumber}) ቀደም ሲል ተመዝግቧል። ሁለት ጊዜ መመዝገብ አይቻልም፤ ለማስተካከል ከታች "🔍 የምዝገባ ሁኔታ" ወይም "✏️ መረጃ አስተካክል" ይጠቀሙ።`,
+              `ℹ️ This phone number is already registered (${existingPhoneMatches[0].idNumber}). Duplicate registration is not allowed.`
+            ),
+            reply_markup: mainReplyMarkup(session.lang, isAdmin),
+          });
+          return;
+        }
         session.data.phone = msg.contact.phone_number;
         session.step = 7;
         await saveBotSession(session);
@@ -1137,70 +1169,105 @@ export function startTelegramBot(): void {
           await promptRegistrationStep(chatId, session);
           return;
         case 10: {
-          const photoRes = await downloadAndCompressTelegramPhoto(bot, msg);
-          if (!photoRes.ok) {
-            if (photoRes.error === 'TOO_LARGE') {
-              await bot.api.sendMessage({
-                chat_id: chatId,
-                text: t(session.lang, '❌ ፎቶው ከ5 MB በላይ ነው። እባክዎ አነስ ያለ ፎቶ ይላኩ።', '❌ Photo exceeds 5 MB. Please send a smaller photo.'),
-                reply_markup: cancelOnlyReplyMarkup(session.lang),
-              });
-            } else {
+          const lockKey = String(chatId);
+          if (inFlightRegistrations.has(lockKey)) {
+            return;
+          }
+          if (msg.media_group_id) {
+            const groupKey = `${lockKey}:${msg.media_group_id}`;
+            if (processedMediaGroups.has(groupKey)) return;
+            processedMediaGroups.add(groupKey);
+            setTimeout(() => processedMediaGroups.delete(groupKey), 60_000);
+          }
+
+          inFlightRegistrations.add(lockKey);
+          try {
+            const photoRes = await downloadAndCompressTelegramPhoto(bot, msg);
+            if (!photoRes.ok) {
+              if (photoRes.error === 'TOO_LARGE') {
+                await bot.api.sendMessage({
+                  chat_id: chatId,
+                  text: t(session.lang, '❌ ፎቶው ከ5 MB በላይ ነው። እባክዎ አነስ ያለ ፎቶ ይላኩ።', '❌ Photo exceeds 5 MB. Please send a smaller photo.'),
+                  reply_markup: cancelOnlyReplyMarkup(session.lang),
+                });
+              } else {
+                await bot.api.sendMessage({
+                  chat_id: chatId,
+                  text: t(
+                    session.lang,
+                    '❌ የመታወቂያ ፎቶ ግዴታ ነው። እባክዎ ፎቶ ይላኩ (ጽሑፍ ወይም ሌላ ፋይል አይቀበልም)።',
+                    '❌ Student ID Photo is MANDATORY. Please send a photo image.'
+                  ),
+                  reply_markup: cancelOnlyReplyMarkup(session.lang),
+                });
+              }
+              return;
+            }
+
+            const existingOwned = await findStudentsByTelegramId(telegramId);
+            if (existingOwned.length > 0) {
+              await resetSessionToIdle(session);
               await bot.api.sendMessage({
                 chat_id: chatId,
                 text: t(
                   session.lang,
-                  '❌ የመታወቂያ ፎቶ ግዴታ ነው። እባክዎ ፎቶ ይላኩ (ጽሑፍ ወይም ሌላ ፋይል አይቀበልም)።',
-                  '❌ Student ID Photo is MANDATORY. Please send a photo image.'
+                  `ℹ️ በዚህ የቴሌግራም መለያ ቀደም ሲል የተመዘገበ መረጃ አለ (${existingOwned[0].idNumber})። ለማስተካከል ከታች ካለው ማውጫ "✏️ መረጃ አስተካክል" ይምረጡ።`,
+                  `ℹ️ A registration already exists for your Telegram account (${existingOwned[0].idNumber}). Use "✏️ Edit Profile" below to request updates.`
                 ),
-                reply_markup: cancelOnlyReplyMarkup(session.lang),
+                reply_markup: mainReplyMarkup(session.lang, isAdmin),
               });
+              return;
             }
-            return;
-          }
 
-          const existingOwned = await findStudentsByTelegramId(telegramId);
-          if (existingOwned.length > 0) {
+            const draft = { ...session.data };
             await resetSessionToIdle(session);
+
+            let created: StudentRecord;
+            try {
+              created = await createStudent({
+                fullName: String(draft.fullName),
+                baptismalName: String(draft.baptismalName),
+                gender: (draft.gender as 'Male' | 'Female') || 'Male',
+                age: Number(draft.age || 18),
+                educationLevel: String(draft.educationLevel),
+                phone: String(draft.phone),
+                department: (draft.department as DepartmentCode) || 'GEN',
+                occupation: String(draft.occupation),
+                emergencyContact: String(draft.emergencyContact),
+                photoDataUrl: photoRes.dataUrl,
+                telegramId,
+                telegramUsername: username,
+                status: 'pending',
+              });
+            } catch (err) {
+              if (err instanceof DuplicateStudentError) {
+                await bot.api.sendMessage({
+                  chat_id: chatId,
+                  text: t(
+                    session.lang,
+                    `ℹ️ በዚህ ስልክ ወይም መለያ ቀደም ሲል ተመዝግበዋል (${err.existingStudent.idNumber})። ሁለት ጊዜ መመዝገብ አይቻልም።`,
+                    `ℹ️ A registration already exists (${err.existingStudent.idNumber}). Duplicate registration is not allowed.`
+                  ),
+                  reply_markup: mainReplyMarkup(session.lang, isAdmin),
+                });
+                return;
+              }
+              throw err;
+            }
+
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(
                 session.lang,
-                `ℹ️ በዚህ የቴሌግራም መለያ ቀደም ሲል የተመዘገበ መረጃ አለ (${existingOwned[0].idNumber})። ለማስተካከል ከታች ካለው ማውጫ "✏️ መረጃ አስተካክል" ይምረጡ።`,
-                `ℹ️ A registration already exists for your Telegram account (${existingOwned[0].idNumber}). Use "✏️ Edit Profile" below to request updates.`
+                `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "👤 የኔ መታወቂያና QR" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
+                `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "👤 My ID Card & QR" below to receive your official card.`
               ),
               reply_markup: mainReplyMarkup(session.lang, isAdmin),
             });
             return;
+          } finally {
+            inFlightRegistrations.delete(lockKey);
           }
-
-          const created = await createStudent({
-            fullName: String(session.data.fullName),
-            baptismalName: String(session.data.baptismalName),
-            gender: (session.data.gender as 'Male' | 'Female') || 'Male',
-            age: Number(session.data.age || 18),
-            educationLevel: String(session.data.educationLevel),
-            phone: String(session.data.phone),
-            department: (session.data.department as DepartmentCode) || 'GEN',
-            occupation: String(session.data.occupation),
-            emergencyContact: String(session.data.emergencyContact),
-            photoDataUrl: photoRes.dataUrl,
-            telegramId,
-            telegramUsername: username,
-            status: 'pending',
-          });
-
-          await resetSessionToIdle(session);
-          await bot.api.sendMessage({
-            chat_id: chatId,
-            text: t(
-              session.lang,
-              `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "👤 የኔ መታወቂያና QR" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
-              `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "👤 My ID Card & QR" below to receive your official card.`
-            ),
-            reply_markup: mainReplyMarkup(session.lang, isAdmin),
-          });
-          return;
         }
       }
     }

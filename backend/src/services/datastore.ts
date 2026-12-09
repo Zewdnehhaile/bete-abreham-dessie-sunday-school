@@ -325,29 +325,109 @@ export async function generateNextIdNumber(department: DepartmentCode): Promise<
   return `${prefix}${String(maxNum + 1).padStart(4, '0')}`;
 }
 
+export class DuplicateStudentError extends Error {
+  existingStudent: StudentRecord;
+  constructor(existingStudent: StudentRecord, message: string) {
+    super(message);
+    this.name = 'DuplicateStudentError';
+    this.existingStudent = existingStudent;
+  }
+}
+
+function normalizePhoneTail(phone: string | undefined): string {
+  return String(phone || '').replace(/\D/g, '').slice(-9);
+}
+
+function normalizeNameText(value: string | undefined): string {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function findDuplicateStudent(input: {
+  telegramId?: string;
+  phone?: string;
+  fullName?: string;
+  baptismalName?: string;
+  age?: number;
+  department?: DepartmentCode;
+}): Promise<StudentRecord | null> {
+  const all = await listStudents();
+  const tid = String(input.telegramId || '').trim();
+  if (tid) {
+    const byTid = all.find((s) => s.telegramId && s.telegramId.trim() === tid);
+    if (byTid) return byTid;
+  }
+
+  const phoneTail = normalizePhoneTail(input.phone);
+  if (phoneTail.length >= 9) {
+    const byPhone = all.find((s) => normalizePhoneTail(s.phone) === phoneTail);
+    if (byPhone) return byPhone;
+  }
+
+  const nameNorm = normalizeNameText(input.fullName);
+  const baptNorm = normalizeNameText(input.baptismalName);
+  if (nameNorm && baptNorm && input.department) {
+    const byIdentity = all.find(
+      (s) =>
+        normalizeNameText(s.fullName) === nameNorm &&
+        normalizeNameText(s.baptismalName) === baptNorm &&
+        s.department === input.department &&
+        (input.age === undefined || s.age === input.age)
+    );
+    if (byIdentity) return byIdentity;
+  }
+
+  return null;
+}
+
+let studentCreateQueue: Promise<void> = Promise.resolve();
+
 export async function createStudent(
   input: Omit<StudentRecord, 'id' | 'idNumber' | 'createdAt' | 'updatedAt'> & { idNumber?: string }
 ): Promise<StudentRecord> {
-  const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const idNumber = input.idNumber || (await generateNextIdNumber(input.department));
-  const now = new Date().toISOString();
-  const record: StudentRecord = stripUndefinedDeep({
-    ...input,
-    id,
-    idNumber,
-    editStatus: input.editStatus || 'none',
-    createdAt: now,
-    updatedAt: now,
-  });
-  const db = initFirestoreIfConfigured();
-  if (db) {
-    await db.collection('students').doc(id).set(record);
+  const run = async (): Promise<StudentRecord> => {
+    const duplicate = await findDuplicateStudent({
+      telegramId: input.telegramId,
+      phone: input.phone,
+      fullName: input.fullName,
+      baptismalName: input.baptismalName,
+      age: input.age,
+      department: input.department,
+    });
+    if (duplicate) {
+      throw new DuplicateStudentError(
+        duplicate,
+        `Member already registered (${duplicate.fullName} · ${duplicate.idNumber}).`
+      );
+    }
+
+    const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const idNumber = input.idNumber || (await generateNextIdNumber(input.department));
+    const now = new Date().toISOString();
+    const record: StudentRecord = stripUndefinedDeep({
+      ...input,
+      id,
+      idNumber,
+      editStatus: input.editStatus || 'none',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const db = initFirestoreIfConfigured();
+    if (db) {
+      await db.collection('students').doc(id).set(record);
+      realtimeBus.publish('students');
+      return record;
+    }
+    memoryStore.students.set(id, record);
     realtimeBus.publish('students');
     return record;
-  }
-  memoryStore.students.set(id, record);
-  realtimeBus.publish('students');
-  return record;
+  };
+
+  const resultPromise = studentCreateQueue.then(run, run);
+  studentCreateQueue = resultPromise.then(
+    () => undefined,
+    () => undefined
+  );
+  return resultPromise;
 }
 
 export async function updateStudent(id: string, patch: Partial<StudentRecord>): Promise<StudentRecord | null> {
@@ -422,6 +502,31 @@ export async function recordAttendance(input: Omit<AttendanceRecord, 'id' | 'cre
   memoryStore.attendance.set(id, record);
   realtimeBus.publish('attendance');
   return record;
+}
+
+export async function getAttendanceById(id: string): Promise<AttendanceRecord | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('attendance').doc(id).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...(snap.data() as Omit<AttendanceRecord, 'id'>) };
+  }
+  return memoryStore.attendance.get(id) || null;
+}
+
+export async function deleteAttendance(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('attendance').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    realtimeBus.publish('attendance');
+    return true;
+  }
+  const ok = memoryStore.attendance.delete(id);
+  if (ok) realtimeBus.publish('attendance');
+  return ok;
 }
 
 // ---------- Lessons ----------

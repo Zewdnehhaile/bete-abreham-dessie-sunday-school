@@ -18,13 +18,16 @@ import {
   createStudent,
   deleteAdminUser,
   deleteAlumniMemory,
+  deleteAttendance,
   deleteLesson,
   deleteStudent,
   deleteSupportTicket,
+  DuplicateStudentError,
   findAdminByEmail,
   findAdminByUsername,
   findStudentByIdNumber,
   getAdminById,
+  getAttendanceById,
   getPublicSiteConfig,
   getStudentById,
   listAdminUsers,
@@ -182,6 +185,10 @@ router.post('/students', requireAdminOrSuper, async (req, res) => {
     });
     res.status(201).json({ student: created });
   } catch (err) {
+    if (err instanceof DuplicateStudentError) {
+      res.status(409).json({ error: err.message, existingStudentId: err.existingStudent.idNumber });
+      return;
+    }
     res.status(500).json({ error: (err as Error).message });
   }
 });
@@ -379,6 +386,24 @@ router.post('/attendance/check-in', requireStaff, async (req, res) => {
       markedBy: req.authUser!.username,
     });
     res.status(201).json({ record, student });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/attendance/:id', requireStaff, async (req, res) => {
+  try {
+    const existing = await getAttendanceById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Attendance record not found.' });
+      return;
+    }
+    if (!canAccessDepartment(req.authUser!, existing.department)) {
+      res.status(403).json({ error: 'Department access denied.' });
+      return;
+    }
+    await deleteAttendance(existing.id);
+    res.json({ ok: true, id: existing.id });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
