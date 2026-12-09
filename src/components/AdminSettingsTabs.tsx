@@ -46,6 +46,13 @@ export function AdminSettingsTabs({
   const [creatingUser, setCreatingUser] = useState(false);
   const [editingEmailId, setEditingEmailId] = useState<string | null>(null);
   const [editingEmailValue, setEditingEmailValue] = useState('');
+  const [savingEmailId, setSavingEmailId] = useState<string | null>(null);
+
+  // Exact-location inline success/error feedback states
+  const [configNotice, setConfigNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [alumniNotice, setAlumniNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [staffCreateNotice, setStaffCreateNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [staffRowNotice, setStaffRowNotice] = useState<{ userId: string; ok: boolean; text: string } | null>(null);
 
   const toggleDeptSelection = (code: DepartmentCode) => {
     setNewDepts((prev) =>
@@ -56,54 +63,82 @@ export function AdminSettingsTabs({
   const handleSaveSiteConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
+    setConfigNotice(null);
     try {
       await apiFetch('/api/admin/site-config', {
         method: 'PUT',
         body: JSON.stringify(draft),
       });
       await onRefreshAll();
-      onStatusMessage(
-        pickText(lang, 'የድረ-ገጽ እና የኢዮቤልዩ ቅንብሮች ተቀምጠዋል።', 'Website & 50th Jubilee settings saved.')
-      );
+      const msg = pickText(lang, 'የድረ-ገጽ እና የኢዮቤልዩ ቅንብሮች ተቀምጠዋል።', 'Website & 50th Jubilee settings saved.');
+      setConfigNotice({ ok: true, text: msg });
+      onStatusMessage(msg);
     } catch (err) {
-      onStatusMessage((err as Error).message);
+      const msg = (err as Error).message;
+      setConfigNotice({ ok: false, text: msg });
+      onStatusMessage(msg);
     } finally {
       setSavingConfig(false);
     }
   };
 
   const handleModerateAlumni = async (id: string, status: 'approved' | 'rejected') => {
-    await apiFetch(`/api/admin/alumni/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    await onRefreshAll();
+    setAlumniNotice(null);
+    try {
+      await apiFetch(`/api/admin/alumni/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await onRefreshAll();
+      setAlumniNotice({
+        ok: true,
+        text: pickText(
+          lang,
+          status === 'approved' ? 'የቀድሞ ተማሪ ማስታወሻ ጸድቋል።' : 'የቀድሞ ተማሪ ማስታወሻ ታግዷል።',
+          status === 'approved' ? 'Alumni memory approved.' : 'Alumni memory rejected.'
+        ),
+      });
+    } catch (err) {
+      setAlumniNotice({ ok: false, text: (err as Error).message });
+    }
   };
 
   const handleDeleteAlumni = async (id: string) => {
-    await apiFetch(`/api/admin/alumni/${id}`, { method: 'DELETE' });
-    await onRefreshAll();
+    setAlumniNotice(null);
+    try {
+      await apiFetch(`/api/admin/alumni/${id}`, { method: 'DELETE' });
+      await onRefreshAll();
+      setAlumniNotice({ ok: true, text: pickText(lang, 'ማስታወሻው ተሰርዟል።', 'Alumni memory deleted.') });
+    } catch (err) {
+      setAlumniNotice({ ok: false, text: (err as Error).message });
+    }
   };
 
   const handleExportAlumniCsv = async () => {
-    const token = getAuthToken();
-    const res = await fetch(buildApiUrl('/api/admin/alumni/export.csv'), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      credentials: 'include',
-    });
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'bete-abreham-50th-alumni.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    setAlumniNotice(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(buildApiUrl('/api/admin/alumni/export.csv'), {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'bete-abreham-50th-alumni.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setAlumniNotice({ ok: false, text: (err as Error).message });
+    }
   };
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreatingUser(true);
+    setStaffCreateNotice(null);
     try {
       await apiFetch('/api/admin/users', {
         method: 'POST',
@@ -124,15 +159,21 @@ export function AdminSettingsTabs({
       setNewPassword('');
       setShowNewPassword(false);
       await onRefreshAll();
-      onStatusMessage(pickText(lang, 'አዲስ የአስተዳዳሪ/መምህር መለያ ተፈጥሯል።', 'Staff account created.'));
+      const msg = pickText(lang, 'አዲስ የአስተዳዳሪ/መምህር መለያ ተፈጥሯል።', 'Staff account created.');
+      setStaffCreateNotice({ ok: true, text: msg });
+      onStatusMessage(msg);
     } catch (err) {
-      onStatusMessage((err as Error).message);
+      const msg = (err as Error).message;
+      setStaffCreateNotice({ ok: false, text: msg });
+      onStatusMessage(msg);
     } finally {
       setCreatingUser(false);
     }
   };
 
   const handleSaveStaffEmail = async (u: AdminUser) => {
+    setSavingEmailId(u.id);
+    setStaffRowNotice(null);
     try {
       await apiFetch(`/api/admin/users/${u.id}`, {
         method: 'PATCH',
@@ -141,23 +182,51 @@ export function AdminSettingsTabs({
       setEditingEmailId(null);
       setEditingEmailValue('');
       await onRefreshAll();
-      onStatusMessage(pickText(lang, 'የGoogle ኢሜይል ተዘምኗል።', 'Staff Google email updated.'));
+      const msg = pickText(lang, 'የGoogle ኢሜይል ተዘምኗል።', 'Staff Google email saved.');
+      setStaffRowNotice({ userId: u.id, ok: true, text: msg });
+      onStatusMessage(msg);
     } catch (err) {
-      onStatusMessage((err as Error).message);
+      const msg = (err as Error).message;
+      setStaffRowNotice({ userId: u.id, ok: false, text: msg });
+      onStatusMessage(msg);
+    } finally {
+      setSavingEmailId(null);
     }
   };
 
   const handleToggleUserActive = async (u: AdminUser) => {
-    await apiFetch(`/api/admin/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ active: !u.active }),
-    });
-    await onRefreshAll();
+    setStaffRowNotice(null);
+    try {
+      await apiFetch(`/api/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !u.active }),
+      });
+      await onRefreshAll();
+      setStaffRowNotice({
+        userId: u.id,
+        ok: true,
+        text: u.active
+          ? pickText(lang, 'መለያው ታግዷል።', 'Account disabled.')
+          : pickText(lang, 'መለያው ነቅቷል።', 'Account enabled.'),
+      });
+    } catch (err) {
+      setStaffRowNotice({ userId: u.id, ok: false, text: (err as Error).message });
+    }
   };
 
   const handleDeleteUser = async (id: string) => {
-    await apiFetch(`/api/admin/users/${id}`, { method: 'DELETE' });
-    await onRefreshAll();
+    setStaffRowNotice(null);
+    try {
+      await apiFetch(`/api/admin/users/${id}`, { method: 'DELETE' });
+      await onRefreshAll();
+      setStaffRowNotice({
+        userId: id,
+        ok: true,
+        text: pickText(lang, 'መለያው ተሰርዟል።', 'Account deleted.'),
+      });
+    } catch (err) {
+      setStaffRowNotice({ userId: id, ok: false, text: (err as Error).message });
+    }
   };
 
   return (
@@ -186,6 +255,21 @@ export function AdminSettingsTabs({
               : pickText(lang, 'ለውጦችን አስቀምጥ', 'Save Website Settings')}
           </button>
         </div>
+
+        {configNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
+              configNotice.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-red-50 border-red-300 text-red-800'
+            }`}
+          >
+            <span>{configNotice.text}</span>
+            <button type="button" onClick={() => setConfigNotice(null)} className="cursor-pointer shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
           <div>
@@ -360,6 +444,21 @@ export function AdminSettingsTabs({
             <span>{pickText(lang, 'CSV አውርድ', 'Export Alumni CSV')}</span>
           </button>
         </div>
+
+        {alumniNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
+              alumniNotice.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-red-50 border-red-300 text-red-800'
+            }`}
+          >
+            <span>{alumniNotice.text}</span>
+            <button type="button" onClick={() => setAlumniNotice(null)} className="cursor-pointer shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {alumni.length === 0 ? (
           <p className="text-xs text-[#6D4422] py-6 text-center">
@@ -547,7 +646,37 @@ export function AdminSettingsTabs({
               ))}
             </div>
           )}
+
+          {staffCreateNotice && (
+            <div
+              className={`md:col-span-3 px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
+                staffCreateNotice.ok
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  : 'bg-red-50 border-red-300 text-red-800'
+              }`}
+            >
+              <span>{staffCreateNotice.text}</span>
+              <button type="button" onClick={() => setStaffCreateNotice(null)} className="cursor-pointer shrink-0">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </form>
+
+        {staffRowNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
+              staffRowNotice.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-red-50 border-red-300 text-red-800'
+            }`}
+          >
+            <span>{staffRowNotice.text}</span>
+            <button type="button" onClick={() => setStaffRowNotice(null)} className="cursor-pointer shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -570,42 +699,69 @@ export function AdminSettingsTabs({
                   <td className="py-2.5 pr-3 font-semibold text-[#5C1616]">{u.role}</td>
                   <td className="py-2.5 pr-3">
                     {editingEmailId === u.id ? (
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="email"
-                          value={editingEmailValue}
-                          onChange={(e) => setEditingEmailValue(e.target.value)}
-                          placeholder="staff@gmail.com"
-                          className="px-2 py-1 text-xs rounded border border-[#C5933A] bg-white w-44"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveStaffEmail(u)}
-                          className="px-2 py-1 text-[11px] bg-[#5C1616] text-white rounded cursor-pointer"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingEmailId(null)}
-                          className="px-1.5 py-1 text-[11px] border border-[#DFD2BA] rounded cursor-pointer"
-                        >
-                          Cancel
-                        </button>
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="email"
+                            value={editingEmailValue}
+                            onChange={(e) => setEditingEmailValue(e.target.value)}
+                            placeholder="staff@gmail.com"
+                            className="px-2 py-1 text-xs rounded border border-[#C5933A] bg-white w-44"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingEmailId === u.id}
+                            onClick={() => handleSaveStaffEmail(u)}
+                            className="px-2 py-1 text-[11px] bg-[#5C1616] disabled:opacity-50 text-white rounded cursor-pointer"
+                          >
+                            {savingEmailId === u.id ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEmailId(null);
+                              setStaffRowNotice(null);
+                            }}
+                            className="px-1.5 py-1 text-[11px] border border-[#DFD2BA] rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {staffRowNotice?.userId === u.id && (
+                          <div
+                            className={`text-[11px] font-medium ${
+                              staffRowNotice.ok ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {staffRowNotice.text}
+                          </div>
+                        )}
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-tabular">{u.email || '—'}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingEmailId(u.id);
-                            setEditingEmailValue(u.email || '');
-                          }}
-                          className="text-[11px] text-[#5C1616] hover:underline cursor-pointer"
-                        >
-                          {u.email ? 'Edit' : 'Set Email'}
-                        </button>
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-tabular">{u.email || '—'}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEmailId(u.id);
+                              setEditingEmailValue(u.email || '');
+                              setStaffRowNotice(null);
+                            }}
+                            className="text-[11px] text-[#5C1616] hover:underline cursor-pointer"
+                          >
+                            {u.email ? 'Edit' : 'Set Email'}
+                          </button>
+                        </div>
+                        {staffRowNotice?.userId === u.id && (
+                          <div
+                            className={`text-[11px] font-medium ${
+                              staffRowNotice.ok ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {staffRowNotice.text}
+                          </div>
+                        )}
                       </div>
                     )}
                   </td>

@@ -17,6 +17,22 @@ import { realtimeBus } from './realtimeBus.js';
 let cachedPublicConfig: { value: PublicSiteConfig; expiresAt: number } | null = null;
 let cachedApprovedAlumni: { value: AlumniMemory[]; expiresAt: number } | null = null;
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export interface StoredAdminUser extends AdminUser {
   passwordHash?: string;
 }
@@ -136,10 +152,10 @@ export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
 }
 
 export async function savePublicSiteConfig(config: PublicSiteConfig): Promise<PublicSiteConfig> {
-  const payload: PublicSiteConfig = {
+  const payload: PublicSiteConfig = stripUndefinedDeep({
     ...config,
     updatedAt: new Date().toISOString(),
-  };
+  });
   cachedPublicConfig = { value: payload, expiresAt: Date.now() + 8000 };
   const db = initFirestoreIfConfigured();
   if (db) {
@@ -180,12 +196,12 @@ export async function listAlumniMemories(onlyApproved: boolean): Promise<AlumniM
 
 export async function createAlumniMemory(input: Omit<AlumniMemory, 'id' | 'status' | 'createdAt'>): Promise<AlumniMemory> {
   const id = `alm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const record: AlumniMemory = {
+  const record: AlumniMemory = stripUndefinedDeep({
     ...input,
     id,
     status: 'pending',
     createdAt: new Date().toISOString(),
-  };
+  });
   cachedApprovedAlumni = null;
   const db = initFirestoreIfConfigured();
   if (db) {
@@ -315,14 +331,14 @@ export async function createStudent(
   const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const idNumber = input.idNumber || (await generateNextIdNumber(input.department));
   const now = new Date().toISOString();
-  const record: StudentRecord = {
+  const record: StudentRecord = stripUndefinedDeep({
     ...input,
     id,
     idNumber,
     editStatus: input.editStatus || 'none',
     createdAt: now,
     updatedAt: now,
-  };
+  });
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('students').doc(id).set(record);
@@ -336,7 +352,7 @@ export async function createStudent(
 
 export async function updateStudent(id: string, patch: Partial<StudentRecord>): Promise<StudentRecord | null> {
   const db = initFirestoreIfConfigured();
-  const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+  const nextPatch = stripUndefinedDeep({ ...patch, updatedAt: new Date().toISOString() });
   if (db) {
     const ref = db.collection('students').doc(id);
     const snap = await ref.get();
@@ -468,13 +484,13 @@ export async function createSupportTicket(
 ): Promise<SupportTicket> {
   const id = `tkt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const now = new Date().toISOString();
-  const record: SupportTicket = {
+  const record: SupportTicket = stripUndefinedDeep({
     ...input,
     id,
     status: 'open',
     createdAt: now,
     updatedAt: now,
-  };
+  });
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('support_tickets').doc(id).set(record);
@@ -505,7 +521,7 @@ export async function findRecentDuplicateTicket(
 
 export async function updateSupportTicket(id: string, patch: Partial<SupportTicket>): Promise<SupportTicket | null> {
   const db = initFirestoreIfConfigured();
-  const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+  const nextPatch = stripUndefinedDeep({ ...patch, updatedAt: new Date().toISOString() });
   if (db) {
     const ref = db.collection('support_tickets').doc(id);
     const snap = await ref.get();
@@ -578,15 +594,16 @@ export async function getAdminById(id: string): Promise<StoredAdminUser | null> 
 }
 
 export async function saveAdminUser(user: StoredAdminUser): Promise<StoredAdminUser> {
+  const cleanUser = stripUndefinedDeep(user);
   const db = initFirestoreIfConfigured();
   if (db) {
-    await db.collection('admin_users').doc(user.id).set(user, { merge: false });
+    await db.collection('admin_users').doc(cleanUser.id).set(cleanUser, { merge: false });
     realtimeBus.publish('users');
-    return user;
+    return cleanUser;
   }
-  memoryStore.adminUsers.set(user.id, user);
+  memoryStore.adminUsers.set(cleanUser.id, cleanUser);
   realtimeBus.publish('users');
-  return user;
+  return cleanUser;
 }
 
 export async function deleteAdminUser(id: string): Promise<boolean> {
@@ -617,7 +634,7 @@ export async function listBroadcasts(): Promise<BroadcastLog[]> {
 
 export async function createBroadcastLog(input: Omit<BroadcastLog, 'id' | 'createdAt'>): Promise<BroadcastLog> {
   const id = `brd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const record: BroadcastLog = { ...input, id, createdAt: new Date().toISOString() };
+  const record: BroadcastLog = stripUndefinedDeep({ ...input, id, createdAt: new Date().toISOString() });
   const db = initFirestoreIfConfigured();
   if (db) {
     await db.collection('broadcasts').doc(id).set(record);

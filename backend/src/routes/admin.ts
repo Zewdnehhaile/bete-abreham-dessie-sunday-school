@@ -800,16 +800,19 @@ router.patch('/users/:id', requireSuperAdmin, async (req, res) => {
       nextEmail = normalizedEmail || undefined;
     }
 
+    const nextPasswordHash =
+      typeof newPassword === 'string' && newPassword.length >= 8
+        ? hashPassword(newPassword)
+        : existing.passwordHash;
+
     if (existing.role === 'super_admin') {
       // Allow Zewdneh to update his own email, telegramId or password, never demote
+      const { email: _oldEmail, passwordHash: _oldHash, ...baseSuper } = existing;
       const updatedSuper: StoredAdminUser = {
-        ...existing,
-        email: nextEmail,
+        ...baseSuper,
+        ...(nextEmail ? { email: nextEmail } : {}),
         telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
-        passwordHash:
-          typeof newPassword === 'string' && newPassword.length >= 8
-            ? hashPassword(newPassword)
-            : existing.passwordHash,
+        ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
       };
       await saveAdminUser(updatedSuper);
       const { passwordHash: _omitted, ...safe } = updatedSuper;
@@ -822,18 +825,16 @@ router.patch('/users/:id', requireSuperAdmin, async (req, res) => {
       ? (departments.filter((d) => VALID_DEPTS.includes(d)) as DepartmentCode[])
       : existing.departments;
 
+    const { email: _oldStaffEmail, passwordHash: _oldStaffHash, ...baseStaff } = existing;
     const updated: StoredAdminUser = {
-      ...existing,
+      ...baseStaff,
       fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : existing.fullName,
       role: nextRole,
       departments: validDepts,
-      email: nextEmail,
+      ...(nextEmail ? { email: nextEmail } : {}),
       telegramId: typeof telegramId === 'string' ? telegramId.trim() : existing.telegramId,
       active: typeof active === 'boolean' ? active : existing.active,
-      passwordHash:
-        typeof newPassword === 'string' && newPassword.length >= 8
-          ? hashPassword(newPassword)
-          : existing.passwordHash,
+      ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
     };
     await saveAdminUser(updated);
     const { passwordHash: _omitted, ...safe } = updated;
