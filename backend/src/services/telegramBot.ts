@@ -17,7 +17,10 @@ import {
   findStudentByVerifiedPhone,
   findStudentsByTelegramId,
   getBotSession,
+  getPublicSiteConfig,
   listAlumniMemories,
+  listAttendance,
+  listLessons,
   listStudents,
   saveBotSession,
   savePortalCode,
@@ -44,15 +47,17 @@ const EDITABLE_FIELD_KEYS: Array<{ key: keyof StudentEditableFields; am: string;
 ];
 
 const MENU_LABELS = {
-  REGISTER: { am: '📝 አዲስ ምዝገባ', en: '📝 New Registration' },
-  STATUS: { am: '🔍 ሁኔታ ፈትሽ', en: '🔍 Check Status' },
-  IDCARD: { am: '🪪 PNG መታወቂያ', en: '🪪 Download ID Card' },
+  REGISTER: { am: '📝 የተማሪ ምዝገባ', en: '📝 Student Registration' },
+  STATUS: { am: '🔍 የምዝገባ ሁኔታ', en: '🔍 Registration Status' },
+  IDCARD: { am: '👤 የኔ መታወቂያና QR', en: '👤 My ID Card & QR' },
+  ATTENDANCE: { am: '📊 የመገኘት ታሪክ', en: '📊 Attendance History' },
+  SCHEDULE: { am: '📅 የትምህርት መርሐ ግብር', en: '📅 Class Schedule' },
+  LEAVE: { am: '✉️ የፈቃድ መጠየቂያ', en: '✉️ Leave Request' },
   EDIT: { am: '✏️ መረጃ አስተካክል', en: '✏️ Edit Profile' },
+  SUPPORT: { am: '💬 ድጋፍና እርዳታ', en: '💬 Support & Help' },
   PORTAL_CODE: { am: '🔐 የወላጅ ፖርታል ኮድ', en: '🔐 Parent Portal Code' },
-  SUPPORT: { am: '💬 ፈቃድ / ጥያቄ', en: '💬 Leave / Support' },
   TOGGLE_LANG: { am: '🌐 English', en: '🌐 አማርኛ' },
-  HOME_MENU: { am: '🏠 ዋና ማውጫ', en: '🏠 Main Menu' },
-  ADMIN_STATS: { am: '🛡️ የአስተዳዳሪ ማጠቃለያ', en: '🛡️ Admin Summary' },
+  ADMIN_STATS: { am: '🛡️ አስተዳዳሪ', en: '🛡️ Staff Summary' },
   CANCEL: { am: '❌ ሰርዝ / ወደ ማውጫ ተመለስ', en: '❌ Cancel / Main Menu' },
 } as const;
 
@@ -100,20 +105,25 @@ function mainReplyMarkup(lang: 'am' | 'en', isAdmin: boolean): ReplyKeyboardMark
     ],
     [
       { text: t(lang, MENU_LABELS.IDCARD.am, MENU_LABELS.IDCARD.en) },
-      { text: t(lang, MENU_LABELS.EDIT.am, MENU_LABELS.EDIT.en) },
+      { text: t(lang, MENU_LABELS.ATTENDANCE.am, MENU_LABELS.ATTENDANCE.en) },
     ],
     [
-      { text: t(lang, MENU_LABELS.PORTAL_CODE.am, MENU_LABELS.PORTAL_CODE.en) },
+      { text: t(lang, MENU_LABELS.SCHEDULE.am, MENU_LABELS.SCHEDULE.en) },
+      { text: t(lang, MENU_LABELS.LEAVE.am, MENU_LABELS.LEAVE.en) },
+    ],
+    [
+      { text: t(lang, MENU_LABELS.EDIT.am, MENU_LABELS.EDIT.en) },
       { text: t(lang, MENU_LABELS.SUPPORT.am, MENU_LABELS.SUPPORT.en) },
     ],
     isAdmin
       ? [
-          { text: t(lang, MENU_LABELS.TOGGLE_LANG.am, MENU_LABELS.TOGGLE_LANG.en) },
+          { text: t(lang, MENU_LABELS.PORTAL_CODE.am, MENU_LABELS.PORTAL_CODE.en) },
           { text: t(lang, MENU_LABELS.ADMIN_STATS.am, MENU_LABELS.ADMIN_STATS.en) },
+          { text: t(lang, MENU_LABELS.TOGGLE_LANG.am, MENU_LABELS.TOGGLE_LANG.en) },
         ]
       : [
+          { text: t(lang, MENU_LABELS.PORTAL_CODE.am, MENU_LABELS.PORTAL_CODE.en) },
           { text: t(lang, MENU_LABELS.TOGGLE_LANG.am, MENU_LABELS.TOGGLE_LANG.en) },
-          { text: t(lang, MENU_LABELS.HOME_MENU.am, MENU_LABELS.HOME_MENU.en) },
         ],
   ];
 
@@ -121,7 +131,7 @@ function mainReplyMarkup(lang: 'am' | 'en', isAdmin: boolean): ReplyKeyboardMark
     keyboard: rows,
     resize_keyboard: true,
     is_persistent: true,
-    input_field_placeholder: t(lang, 'ከታች ካለው ማውጫ አገልግሎት ይምረጡ...', 'Choose an action from the menu below...'),
+    input_field_placeholder: t(lang, 'ከታች ካለው ማውጫ አገልግሎት ይምረጡ...', 'Choose an action from the bottom menu...'),
   };
 }
 
@@ -140,8 +150,8 @@ async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
         .setMyDescription({
           description:
             lang === 'am'
-              ? 'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት — የውስጥ አባላት ምዝገባ፣ መታወቂያ እና አገልግሎት ቦት።'
-              : 'Dessie Debre Betel Cathedral Bete Abreham Sunday School — Internal Member Registration, ID Card & Office Services Bot.',
+              ? 'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት — የውስጥ አባላት ምዝገባ፣ መታወቂያ እና አገልግሎት ቦት። ለመጀመር /start ይጫኑ።'
+              : 'Dessie Debre Betel Cathedral Bete Abreham Sunday School — Internal Member Registration, ID Card & Office Services Bot. Tap START (/start) to begin.',
           language_code: lang || undefined,
         })
         .catch(() => undefined);
@@ -156,6 +166,7 @@ async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
         })
         .catch(() => undefined);
 
+      // Remove slash-command list so no "Menu" pill button appears on the left side
       await bot.api
         .deleteMyCommands({
           language_code: lang || undefined,
@@ -163,23 +174,9 @@ async function clearStaleBotDescriptions(bot: Bot): Promise<void> {
         .catch(() => undefined);
     }
 
-    await bot.api.setMyCommands({
-      commands: [
-        { command: 'start', description: 'Main Menu / ዋና ማውጫ' },
-        { command: 'register', description: 'Internal Registration / አዲስ ምዝገባ' },
-        { command: 'status', description: 'Check Status / ሁኔታ ፈትሽ' },
-        { command: 'idcard', description: 'Download PNG ID Card / መታወቂያ አውርድ' },
-        { command: 'edit', description: 'Edit Profile / መረጃ አስተካክል' },
-        { command: 'portal_code', description: 'Family Portal Code / የወላጅ ኮድ' },
-        { command: 'support', description: 'Leave or Inquiry / ፈቃድ እና ጥያቄ' },
-        { command: 'lang', description: 'Switch Amharic / English' },
-        { command: 'cancel', description: 'Cancel Current Step / ሰርዝ' },
-      ],
-    });
-
     await bot.api
       .setChatMenuButton({
-        menu_button: { type: 'commands' },
+        menu_button: { type: 'default' },
       })
       .catch(() => undefined);
   } catch (err) {
@@ -429,7 +426,7 @@ export function startTelegramBot(): void {
   const handleVerifiedAction = async (
     chatId: number,
     telegramId: string,
-    action: 'status' | 'idcard' | 'edit' | 'portal_code',
+    action: 'status' | 'idcard' | 'edit' | 'portal_code' | 'attendance',
     lang: 'am' | 'en'
   ) => {
     const isAdmin = await getIsAdmin(telegramId);
@@ -466,8 +463,38 @@ export function startTelegramBot(): void {
         chat_id: chatId,
         text: t(
           lang,
-          `📋 የምዝገባ ሁኔታ\nስም: ${student.fullName}\nመለያ ቁጥር: ${student.idNumber}\nክፍል: ${dept?.nameAm || student.department}\nሁኔታ: ${student.status.toUpperCase()}\nየለውጥ ጥያቄ: ${student.editStatus === 'pending' ? 'በመጠባበቅ ላይ (Pending)' : 'የለም'}`,
-          `📋 Registration Status\nName: ${student.fullName}\nID Number: ${student.idNumber}\nDepartment: ${dept?.nameEn || student.department}\nStatus: ${student.status.toUpperCase()}\nEdit Request: ${student.editStatus === 'pending' ? 'Pending Approval' : 'None'}`
+          `🔍 የምዝገባ ሁኔታ\nስም: ${student.fullName}\nመለያ ቁጥር: ${student.idNumber}\nክፍል: ${dept?.nameAm || student.department}\nሁኔታ: ${student.status.toUpperCase()}\nየለውጥ ጥያቄ: ${student.editStatus === 'pending' ? 'በመጠባበቅ ላይ (Pending)' : 'የለም'}`,
+          `🔍 Registration Status\nName: ${student.fullName}\nID Number: ${student.idNumber}\nDepartment: ${dept?.nameEn || student.department}\nStatus: ${student.status.toUpperCase()}\nEdit Request: ${student.editStatus === 'pending' ? 'Pending Approval' : 'None'}`
+        ),
+        reply_markup: mainReplyMarkup(lang, isAdmin),
+      });
+      return;
+    }
+
+    if (action === 'attendance') {
+      const records = await listAttendance({ studentId: student.id });
+      if (records.length === 0) {
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            lang,
+            `📊 የመገኘት ታሪክ — ${student.fullName} (${student.idNumber})\n\nእስካሁን የተመዘገበ የመገኘት ታሪክ የለም። በሰንበት ት/ቤት ሲገኙ የQR መታወቂያዎን ያስነብቡ።`,
+            `📊 Attendance History — ${student.fullName} (${student.idNumber})\n\nNo attendance check-ins recorded yet. Present your ID Card QR code at assembly.`
+          ),
+          reply_markup: mainReplyMarkup(lang, isAdmin),
+        });
+        return;
+      }
+      const recentLines = records
+        .slice(0, 12)
+        .map((r, idx) => `${idx + 1}. ${r.date} — ${r.sessionLabel} (${r.method.toUpperCase()})`)
+        .join('\n');
+      await bot.api.sendMessage({
+        chat_id: chatId,
+        text: t(
+          lang,
+          `📊 የመገኘት ታሪክ — ${student.fullName} (${student.idNumber})\nጠቅላላ የተገኙበት ቀናት: ${records.length}\n\nየቅርብ ጊዜ መገኘት፦\n${recentLines}`,
+          `📊 Attendance History — ${student.fullName} (${student.idNumber})\nTotal Check-ins: ${records.length}\n\nRecent Sessions:\n${recentLines}`
         ),
         reply_markup: mainReplyMarkup(lang, isAdmin),
       });
@@ -481,7 +508,7 @@ export function startTelegramBot(): void {
           text: t(
             lang,
             `መታወቂያዎ ገና አልጸደቀም (ሁኔታ: ${student.status})። አስተዳዳሪዎች ሲያጸድቁት ማውረድ ይችላሉ።`,
-            `Your registration status is "${student.status}". PNG ID Cards are issued once approved by Sunday School admins.`
+            `Your registration status is "${student.status}". PNG ID Cards with QR are issued once approved by Sunday School admins.`
           ),
           reply_markup: mainReplyMarkup(lang, isAdmin),
         });
@@ -489,7 +516,7 @@ export function startTelegramBot(): void {
       }
       await bot.api.sendMessage({
         chat_id: chatId,
-        text: t(lang, '🪪 PNG መታወቂያ በማዘጋጀት ላይ...', '🪪 Generating your PNG ID Card...'),
+        text: t(lang, '👤 የመታወቂያ ካርድና QR በማዘጋጀት ላይ...', '👤 Generating your PNG ID Card & QR...'),
         reply_markup: mainReplyMarkup(lang, isAdmin),
       });
       const pngBuffer = await generateStudentIdCardPng(student, 'combined');
@@ -558,6 +585,49 @@ export function startTelegramBot(): void {
     }
   };
 
+  const handleScheduleAndLessons = async (chatId: number, telegramId: string, lang: 'am' | 'en') => {
+    const [isAdmin, matches, config] = await Promise.all([
+      getIsAdmin(telegramId),
+      resolveVerifiedStudents(telegramId),
+      getPublicSiteConfig(),
+    ]);
+    const student = matches[0];
+    const deptCode = student?.department;
+    const [lessons] = await Promise.all([listLessons(deptCode)]);
+
+    const scheduleRows = deptCode
+      ? config.departmentSchedules.filter((s) => s.code === deptCode)
+      : config.departmentSchedules;
+
+    const scheduleText = scheduleRows
+      .map((sch) => {
+        const deptMeta = DEPARTMENTS.find((d) => d.code === sch.code);
+        const title = lang === 'am' ? deptMeta?.nameAm || sch.code : deptMeta?.nameEn || sch.code;
+        const when = lang === 'am' ? sch.scheduleAm : sch.scheduleEn;
+        const hall = lang === 'am' ? sch.hallAm : sch.hallEn;
+        return `• ${title} (${sch.code})\n  🕒 ${when}\n  📍 ${hall}`;
+      })
+      .join('\n\n');
+
+    const lessonText =
+      lessons.length > 0
+        ? lessons
+            .slice(0, 5)
+            .map((l, idx) => `${idx + 1}. ${lang === 'am' ? l.titleAm : l.titleEn}\n   ${l.contentUrlOrBody}`)
+            .join('\n')
+        : t(lang, 'ለጊዜው የተለጠፈ አዲስ ትምህርት የለም።', 'No lessons posted yet.');
+
+    await bot.api.sendMessage({
+      chat_id: chatId,
+      text: t(
+        lang,
+        `📅 የትምህርት መርሐ ግብር\n\n${scheduleText}\n\n📚 የቅርብ ጊዜ ትምህርቶች፦\n${lessonText}`,
+        `📅 Class Schedule & Lessons\n\n${scheduleText}\n\n📚 Recent Lessons:\n${lessonText}`
+      ),
+      reply_markup: mainReplyMarkup(lang, isAdmin),
+    });
+  };
+
   const handleMenuAction = async (
     actionKey: MenuActionKey,
     chatId: number,
@@ -567,7 +637,7 @@ export function startTelegramBot(): void {
   ) => {
     const isAdmin = await getIsAdmin(telegramId);
 
-    if (actionKey === 'CANCEL' || actionKey === 'HOME_MENU') {
+    if (actionKey === 'CANCEL') {
       await resetSessionToIdle(session);
       await sendMainMenu(chatId, telegramId, session.lang);
       return;
@@ -604,6 +674,18 @@ export function startTelegramBot(): void {
       return;
     }
 
+    if (actionKey === 'ATTENDANCE') {
+      await resetSessionToIdle(session);
+      await handleVerifiedAction(chatId, telegramId, 'attendance', session.lang);
+      return;
+    }
+
+    if (actionKey === 'SCHEDULE') {
+      await resetSessionToIdle(session);
+      await handleScheduleAndLessons(chatId, telegramId, session.lang);
+      return;
+    }
+
     if (actionKey === 'EDIT') {
       await resetSessionToIdle(session);
       await handleVerifiedAction(chatId, telegramId, 'edit', session.lang);
@@ -616,17 +698,40 @@ export function startTelegramBot(): void {
       return;
     }
 
-    if (actionKey === 'SUPPORT') {
+    if (actionKey === 'LEAVE') {
       session.flow = 'support';
       session.step = 1;
-      session.data = {};
+      session.data = { supportType: 'leave' };
+      delete session.editStudentId;
+      delete session.editField;
+      session.updatedAt = new Date().toISOString();
       await saveBotSession(session);
       await bot.api.sendMessage({
         chat_id: chatId,
         text: t(
           session.lang,
-          '💬 የፈቃድ ጥያቄዎን ወይም መልዕክትዎን ይጻፉ፦',
-          '💬 Write your leave request or inquiry for the Sunday School office:'
+          '✉️ የፈቃድ መጠየቂያ\nእባክዎ የሚቀሩበትን ቀን እና ምክንያት በዝርዝር ይጻፉ (ለመምህራን/ጽ/ቤት ይላካል)፦',
+          '✉️ Leave Request\nWrite the date(s) and reason for your Sunday School absence:'
+        ),
+        reply_markup: cancelOnlyReplyMarkup(session.lang),
+      });
+      return;
+    }
+
+    if (actionKey === 'SUPPORT') {
+      session.flow = 'support';
+      session.step = 1;
+      session.data = { supportType: 'inquiry' };
+      delete session.editStudentId;
+      delete session.editField;
+      session.updatedAt = new Date().toISOString();
+      await saveBotSession(session);
+      await bot.api.sendMessage({
+        chat_id: chatId,
+        text: t(
+          session.lang,
+          '💬 ድጋፍና እርዳታ\nጥያቄዎን ወይም አስተያየትዎን ይጻፉ፤ የሰንበት ት/ቤቱ ጽ/ቤት በዚሁ ቦት ምላሽ ይልክልዎታል፦',
+          '💬 Support & Help\nWrite your question or support message for the Sunday School office; replies will arrive right here:'
         ),
         reply_markup: cancelOnlyReplyMarkup(session.lang),
       });
@@ -843,6 +948,18 @@ export function startTelegramBot(): void {
       await handleMenuAction('PORTAL_CODE', chatId, telegramId, username, session);
       return;
     }
+    if (text === '/attendance') {
+      await handleMenuAction('ATTENDANCE', chatId, telegramId, username, session);
+      return;
+    }
+    if (text === '/schedule') {
+      await handleMenuAction('SCHEDULE', chatId, telegramId, username, session);
+      return;
+    }
+    if (text === '/leave') {
+      await handleMenuAction('LEAVE', chatId, telegramId, username, session);
+      return;
+    }
     if (text === '/support') {
       await handleMenuAction('SUPPORT', chatId, telegramId, username, session);
       return;
@@ -921,7 +1038,8 @@ export function startTelegramBot(): void {
         if (!safeMatch.telegramId) {
           await updateStudent(safeMatch.id, { telegramId, telegramUsername: username });
         }
-        const pendingAction = (session.data.pendingAction as 'status' | 'idcard' | 'edit' | 'portal_code') || 'status';
+        const pendingAction =
+          (session.data.pendingAction as 'status' | 'idcard' | 'edit' | 'portal_code' | 'attendance') || 'status';
         await resetSessionToIdle(session);
         await bot.api.sendMessage({
           chat_id: chatId,
@@ -1076,8 +1194,8 @@ export function startTelegramBot(): void {
             chat_id: chatId,
             text: t(
               session.lang,
-              `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "🪪 PNG መታወቂያ" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
-              `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "🪪 Download ID Card" below to receive your official card.`
+              `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "👤 የኔ መታወቂያና QR" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
+              `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "👤 My ID Card & QR" below to receive your official card.`
             ),
             reply_markup: mainReplyMarkup(session.lang, isAdmin),
           });
@@ -1135,12 +1253,16 @@ export function startTelegramBot(): void {
       if (text.length < 3) return;
       const matches = await resolveVerifiedStudents(telegramId);
       const student = matches[0];
+      const requestedType =
+        session.data.supportType === 'leave' || text.toLowerCase().includes('leave') || text.includes('ፈቃድ')
+          ? 'leave'
+          : 'inquiry';
       await createSupportTicket({
         studentId: student?.id,
         studentName: student?.fullName || `${msg.from?.first_name || 'Member'} ${msg.from?.last_name || ''}`.trim(),
         telegramId,
         department: student?.department || 'GEN',
-        type: text.toLowerCase().includes('leave') || text.includes('ፈቃድ') ? 'leave' : 'inquiry',
+        type: requestedType,
         message: text,
       });
       await resetSessionToIdle(session);
@@ -1148,8 +1270,12 @@ export function startTelegramBot(): void {
         chat_id: chatId,
         text: t(
           session.lang,
-          '✅ መልዕክትዎ ለሰንበት ት/ቤቱ ጽ/ቤት ደርሷል። ምላሹ በዚሁ ቦት ይላክልዎታል።',
-          '✅ Your inquiry has been forwarded to the Sunday School desk. Replies will arrive right here.'
+          requestedType === 'leave'
+            ? '✅ የፈቃድ ጥያቄዎ ለሰንበት ት/ቤቱ ጽ/ቤት ደርሷል። ምላሹ በዚሁ ቦት ይላክልዎታል።'
+            : '✅ መልዕክትዎ ለሰንበት ት/ቤቱ ጽ/ቤት ደርሷል። ምላሹ በዚሁ ቦት ይላክልዎታል።',
+          requestedType === 'leave'
+            ? '✅ Your leave request has been forwarded to the Sunday School desk. Replies will arrive right here.'
+            : '✅ Your support inquiry has been forwarded to the Sunday School desk. Replies will arrive right here.'
         ),
         reply_markup: mainReplyMarkup(session.lang, isAdmin),
       });
