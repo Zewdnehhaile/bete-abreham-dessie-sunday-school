@@ -206,8 +206,8 @@ async function resetSessionToIdle(session: BotWizardSession): Promise<BotWizardS
   session.flow = 'idle';
   session.step = 0;
   session.data = {};
-  session.editStudentId = undefined;
-  session.editField = undefined;
+  delete session.editStudentId;
+  delete session.editField;
   session.updatedAt = new Date().toISOString();
   await saveBotSession(session);
   return session;
@@ -584,8 +584,9 @@ export function startTelegramBot(): void {
       session.flow = 'register';
       session.step = 1;
       session.data = { telegramUsername: username };
-      session.editStudentId = undefined;
-      session.editField = undefined;
+      delete session.editStudentId;
+      delete session.editField;
+      session.updatedAt = new Date().toISOString();
       await saveBotSession(session);
       await promptRegistrationStep(chatId, session);
       return;

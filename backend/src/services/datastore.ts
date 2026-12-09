@@ -87,6 +87,11 @@ function initFirestoreIfConfigured(): Firestore | null {
       });
     }
     firestoreDb = getFirestore();
+    try {
+      firestoreDb.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Ignore if settings() was already locked on an existing Firestore instance
+    }
     firestoreMode = 'firestore';
     console.log('[datastore] Connected to Firebase Firestore project:', parsed.project_id || 'bete-abreham-dessie');
     return firestoreDb;
@@ -604,12 +609,22 @@ export async function getBotSession(chatId: string): Promise<BotWizardSession | 
 }
 
 export async function saveBotSession(session: BotWizardSession): Promise<void> {
+  const cleanSession: BotWizardSession = {
+    chatId: session.chatId,
+    lang: session.lang,
+    flow: session.flow,
+    step: session.step,
+    data: session.data || {},
+    updatedAt: session.updatedAt,
+    ...(session.editStudentId !== undefined ? { editStudentId: session.editStudentId } : {}),
+    ...(session.editField !== undefined ? { editField: session.editField } : {}),
+  };
   const db = initFirestoreIfConfigured();
   if (db) {
-    await db.collection('bot_sessions').doc(session.chatId).set(session);
+    await db.collection('bot_sessions').doc(cleanSession.chatId).set(cleanSession);
     return;
   }
-  memoryStore.botSessions.set(session.chatId, session);
+  memoryStore.botSessions.set(cleanSession.chatId, cleanSession);
 }
 
 export async function deleteBotSession(chatId: string): Promise<void> {
