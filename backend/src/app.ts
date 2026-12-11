@@ -1,6 +1,6 @@
 import cookieParser from 'cookie-parser';
 import express, { Express } from 'express';
-import { DepartmentCode } from './types.js';
+import { ALL_DEPARTMENT_CODES, DepartmentCode } from './types.js';
 import { requireAdminOrSuper } from './middleware/auth.js';
 import adminRoutes, { handleTelegramProxySend } from './routes/admin.js';
 import authRoutes from './routes/auth.js';
@@ -67,7 +67,7 @@ export function createBackendApp(): Express {
         res.status(400).json({ error: 'Message text is required.' });
         return;
       }
-      const validTargets = ['ALL', 'DIRECT', 'EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+      const validTargets = ['ALL', 'DIRECT', ...ALL_DEPARTMENT_CODES];
       if (!validTargets.includes(targetDepartment)) {
         res.status(400).json({ error: 'Invalid targetDepartment.' });
         return;

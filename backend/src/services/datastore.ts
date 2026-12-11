@@ -138,7 +138,18 @@ export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
       cachedPublicConfig = { value: DEFAULT_PUBLIC_SITE_CONFIG, expiresAt: Date.now() + 8000 };
       return DEFAULT_PUBLIC_SITE_CONFIG;
     }
-    const merged = { ...DEFAULT_PUBLIC_SITE_CONFIG, ...(snap.data() as Partial<PublicSiteConfig>) };
+    const rawData = snap.data() as Partial<PublicSiteConfig>;
+    const existingSchedules = Array.isArray(rawData.departmentSchedules)
+      ? rawData.departmentSchedules
+      : DEFAULT_PUBLIC_SITE_CONFIG.departmentSchedules;
+    const missingSchedules = DEFAULT_PUBLIC_SITE_CONFIG.departmentSchedules.filter(
+      (def) => !existingSchedules.some((item) => item.code === def.code)
+    );
+    const merged: PublicSiteConfig = {
+      ...DEFAULT_PUBLIC_SITE_CONFIG,
+      ...rawData,
+      departmentSchedules: [...existingSchedules, ...missingSchedules],
+    };
     cachedPublicConfig = { value: merged, expiresAt: Date.now() + 8000 };
     return merged;
   }
@@ -147,6 +158,15 @@ export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
   if (!existing) {
     memoryStore.publicConfig.set('site_settings', DEFAULT_PUBLIC_SITE_CONFIG as unknown as Record<string, unknown>);
     return DEFAULT_PUBLIC_SITE_CONFIG;
+  }
+  const missingSchedules = DEFAULT_PUBLIC_SITE_CONFIG.departmentSchedules.filter(
+    (def) => !existing.departmentSchedules.some((item) => item.code === def.code)
+  );
+  if (missingSchedules.length > 0) {
+    return {
+      ...existing,
+      departmentSchedules: [...existing.departmentSchedules, ...missingSchedules],
+    };
   }
   return existing;
 }
@@ -482,10 +502,13 @@ export async function listAttendance(filters?: { date?: string; studentId?: stri
   return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export async function recordAttendance(input: Omit<AttendanceRecord, 'id' | 'createdAt'>): Promise<AttendanceRecord> {
+export async function recordAttendance(
+  input: Omit<AttendanceRecord, 'id' | 'createdAt'>
+): Promise<{ record: AttendanceRecord; alreadyPresent: boolean }> {
   const existing = await listAttendance({ date: input.date, studentId: input.studentId });
-  const duplicate = existing.find((r) => r.sessionLabel === input.sessionLabel);
-  if (duplicate) return duplicate;
+  if (existing.length > 0) {
+    return { record: existing[0], alreadyPresent: true };
+  }
 
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const record: AttendanceRecord = {
@@ -497,11 +520,11 @@ export async function recordAttendance(input: Omit<AttendanceRecord, 'id' | 'cre
   if (db) {
     await db.collection('attendance').doc(id).set(record);
     realtimeBus.publish('attendance');
-    return record;
+    return { record, alreadyPresent: false };
   }
   memoryStore.attendance.set(id, record);
   realtimeBus.publish('attendance');
-  return record;
+  return { record, alreadyPresent: false };
 }
 
 export async function getAttendanceById(id: string): Promise<AttendanceRecord | null> {

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ALUMNI_ERAS, DepartmentCode } from '../types.js';
+import { ALUMNI_ERAS, ALL_DEPARTMENT_CODES, DepartmentCode } from '../types.js';
 import {
   createAlumniMemory,
   getDatastoreMode,
@@ -16,7 +16,7 @@ import { realtimeBus, RealtimeTopic } from '../services/realtimeBus.js';
 import { validatePhotoDataUrl } from '../utils/crypto.js';
 
 const router = Router();
-const VALID_DEPTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+const VALID_DEPTS: DepartmentCode[] = ALL_DEPARTMENT_CODES;
 
 router.get('/health', (_req, res) => {
   ensureTelegramBotRunning();

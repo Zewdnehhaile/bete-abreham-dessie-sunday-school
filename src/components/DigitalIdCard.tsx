@@ -15,7 +15,10 @@ interface DigitalIdCardProps {
 export function DigitalIdCard({ student, lang, mode = 'single-flip', compact = false }: DigitalIdCardProps) {
   const [flipped, setFlipped] = useState(false);
   const [qrUrl, setQrUrl] = useState<string>('');
-  const dept = DEPARTMENTS.find((d) => d.code === student.department) || DEPARTMENTS[6];
+  const dept =
+    DEPARTMENTS.find((d) => d.code === student.department) ||
+    DEPARTMENTS.find((d) => d.code === 'GEN') ||
+    DEPARTMENTS[DEPARTMENTS.length - 1];
 
   useEffect(() => {
     let active = true;

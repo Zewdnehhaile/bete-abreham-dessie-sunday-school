@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   BookOpen,
@@ -44,7 +45,7 @@ import {
 } from '../../shared/types';
 import { AdminSettingsTabs } from '../components/AdminSettingsTabs';
 import { DigitalIdCard } from '../components/DigitalIdCard';
-import { QrScannerBox } from '../components/QrScannerBox';
+import { QrScanFeedback, QrScannerBox } from '../components/QrScannerBox';
 import {
   apiFetch,
   compressImageFileToDataUrl,
@@ -158,12 +159,23 @@ export function AdminPortal() {
   const [pngPreviewUrl, setPngPreviewUrl] = useState<string | null>(null);
   const [pngLoading, setPngLoading] = useState(false);
 
-  // Attendance state (Ethiopian Calendar + 10 per page pagination)
+  // Attendance state (Ethiopian Calendar + sorting, filtering, checklist & popup feedback)
   const [manualIdInput, setManualIdInput] = useState('');
   const [sessionLabel, setSessionLabel] = useState('Sunday Assembly');
   const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [calendarMode, setCalendarMode] = useState<'et' | 'greg'>('et');
   const [attendancePage, setAttendancePage] = useState(1);
+  const [attendanceDeptFilter, setAttendanceDeptFilter] = useState<string>('ALL');
+  const [attendanceDateScope, setAttendanceDateScope] = useState<'all' | 'selected'>('all');
+  const [attendanceSortBy, setAttendanceSortBy] = useState<'date_desc' | 'date_asc' | 'dept_asc' | 'name_asc'>('date_desc');
+  const [selectedAttendanceIds, setSelectedAttendanceIds] = useState<string[]>([]);
+  const [showDeptChecklist, setShowDeptChecklist] = useState(true);
+  const [checklistDept, setChecklistDept] = useState<string>('ALL');
+  const [checklistStudentIds, setChecklistStudentIds] = useState<string[]>([]);
+  const [bulkMarkingAttendance, setBulkMarkingAttendance] = useState(false);
+  const [bulkDeletingAttendance, setBulkDeletingAttendance] = useState(false);
+  const [attendancePopup, setAttendancePopup] = useState<(QrScanFeedback & { photoDataUrl?: string }) | null>(null);
+  const attendancePopupTimerRef = useRef<number | null>(null);
 
   // Lesson form state
   const [lessonDept, setLessonDept] = useState<DepartmentCode>('EDU');
@@ -486,12 +498,53 @@ export function AdminPortal() {
     return pages;
   }, [printTargetStudents, printScope, printSideMode]);
 
-  const attendanceTotalPages = Math.max(1, Math.ceil(attendance.length / 10));
+  const filteredSortedAttendance = useMemo(() => {
+    const filtered = attendance.filter((a) => {
+      if (attendanceDeptFilter !== 'ALL' && a.department !== attendanceDeptFilter) return false;
+      if (attendanceDateScope === 'selected' && a.date !== attendanceDate) return false;
+      return true;
+    });
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (attendanceSortBy === 'date_asc') {
+        return a.date.localeCompare(b.date) || (a.createdAt || '').localeCompare(b.createdAt || '');
+      }
+      if (attendanceSortBy === 'dept_asc') {
+        return (
+          a.department.localeCompare(b.department) ||
+          b.date.localeCompare(a.date) ||
+          a.studentName.localeCompare(b.studentName)
+        );
+      }
+      if (attendanceSortBy === 'name_asc') {
+        return a.studentName.localeCompare(b.studentName) || b.date.localeCompare(a.date);
+      }
+      return b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+    return sorted;
+  }, [attendance, attendanceDeptFilter, attendanceDateScope, attendanceDate, attendanceSortBy]);
+
+  useEffect(() => {
+    setAttendancePage(1);
+  }, [attendanceDeptFilter, attendanceDateScope, attendanceSortBy]);
+
+  const attendanceTotalPages = Math.max(1, Math.ceil(filteredSortedAttendance.length / 10));
   const safeAttendancePage = Math.min(attendancePage, attendanceTotalPages);
   const pagedAttendance = useMemo(() => {
     const start = (safeAttendancePage - 1) * 10;
-    return attendance.slice(start, start + 10);
-  }, [attendance, safeAttendancePage]);
+    return filteredSortedAttendance.slice(start, start + 10);
+  }, [filteredSortedAttendance, safeAttendancePage]);
+
+  const markedOnSelectedDateIds = useMemo(
+    () => new Set(attendance.filter((a) => a.date === attendanceDate).map((a) => a.studentId)),
+    [attendance, attendanceDate]
+  );
+
+  const checklistApprovedStudents = useMemo(() => {
+    return students
+      .filter((s) => s.status === 'approved' && (checklistDept === 'ALL' || s.department === checklistDept))
+      .sort((a, b) => a.department.localeCompare(b.department) || a.fullName.localeCompare(b.fullName));
+  }, [students, checklistDept]);
 
   const etAttendanceParts = useMemo(() => isoToEthiopianDate(attendanceDate), [attendanceDate]);
 
@@ -633,9 +686,33 @@ export function AdminPortal() {
     }
   };
 
+  const showAttendanceFeedback = useCallback(
+    (popup: (QrScanFeedback & { photoDataUrl?: string }) | null) => {
+      if (attendancePopupTimerRef.current !== null) {
+        window.clearTimeout(attendancePopupTimerRef.current);
+      }
+      setAttendancePopup(popup);
+      if (popup) {
+        attendancePopupTimerRef.current = window.setTimeout(() => {
+          setAttendancePopup(null);
+          attendancePopupTimerRef.current = null;
+        }, 3600);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (attendancePopupTimerRef.current !== null) {
+        window.clearTimeout(attendancePopupTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCheckIn = async (payload: { qrPayload?: string; idNumber?: string; method: 'qr' | 'manual' }) => {
     try {
-      const res = await apiFetch<{ record: AttendanceRecord; student: StudentRecord }>(
+      const res = await apiFetch<{ record: AttendanceRecord; student: StudentRecord; alreadyPresent?: boolean }>(
         '/api/admin/attendance/check-in',
         {
           method: 'POST',
@@ -646,11 +723,81 @@ export function AdminPortal() {
           }),
         }
       );
-      setStatusBanner(`Checked in ${res.student.fullName} (${res.student.idNumber}) · ${res.record.sessionLabel}`);
+      if (res.alreadyPresent) {
+        const msg = pickText(
+          lang,
+          'አስቀድሞ ተመዝግቧል! (ዛሬ ሁለተኛ ጊዜ ተቃኝቷል)',
+          'Already Presented on this Date!'
+        );
+        showAttendanceFeedback({
+          status: 'already',
+          studentName: res.student.fullName,
+          idNumber: res.student.idNumber,
+          department: res.student.department,
+          date: res.record.date,
+          photoDataUrl: res.student.photoDataUrl,
+          message: msg,
+        });
+        setStatusBanner(`${msg} — ${res.student.fullName} (${res.student.idNumber})`);
+      } else {
+        const msg = pickText(lang, 'ተገኝቷል · መገኘት ተመዝግቧል!', 'Student Presented!');
+        showAttendanceFeedback({
+          status: 'present',
+          studentName: res.student.fullName,
+          idNumber: res.student.idNumber,
+          department: res.student.department,
+          date: res.record.date,
+          photoDataUrl: res.student.photoDataUrl,
+          message: msg,
+        });
+        setStatusBanner(`Checked in ${res.student.fullName} (${res.student.idNumber}) · ${res.record.sessionLabel}`);
+      }
       setManualIdInput('');
       if (user) await loadWorkspaceData(user);
     } catch (err) {
-      setStatusBanner((err as Error).message);
+      const msg = (err as Error).message;
+      showAttendanceFeedback({
+        status: 'error',
+        message: msg,
+      });
+      setStatusBanner(msg);
+    }
+  };
+
+  const handleBulkCheckIn = async () => {
+    if (checklistStudentIds.length === 0 || bulkMarkingAttendance) return;
+    setBulkMarkingAttendance(true);
+    try {
+      const res = await apiFetch<{ addedCount: number; alreadyPresentCount: number }>(
+        '/api/admin/attendance/bulk-check-in',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentIds: checklistStudentIds,
+            date: attendanceDate,
+            sessionLabel,
+          }),
+        }
+      );
+      setChecklistStudentIds([]);
+      const summary = pickText(
+        lang,
+        `${res.addedCount} ተማሪ(ዎች) ተገኝተዋል ተብሎ ተመዝግቧል${res.alreadyPresentCount > 0 ? ` · ${res.alreadyPresentCount} አስቀድሞ ተመዝግበዋል` : ''}`,
+        `${res.addedCount} student(s) marked present${res.alreadyPresentCount > 0 ? ` · ${res.alreadyPresentCount} already present` : ''}`
+      );
+      showAttendanceFeedback({
+        status: res.addedCount > 0 ? 'present' : 'already',
+        date: attendanceDate,
+        message: summary,
+      });
+      setStatusBanner(summary);
+      if (user) await loadWorkspaceData(user);
+    } catch (err) {
+      const msg = (err as Error).message;
+      showAttendanceFeedback({ status: 'error', message: msg });
+      setStatusBanner(msg);
+    } finally {
+      setBulkMarkingAttendance(false);
     }
   };
 
@@ -658,10 +805,37 @@ export function AdminPortal() {
     try {
       await apiFetch(`/api/admin/attendance/${id}`, { method: 'DELETE' });
       setAttendance((prev) => prev.filter((item) => item.id !== id));
+      setSelectedAttendanceIds((prev) => prev.filter((itemId) => itemId !== id));
       setStatusBanner(pickText(lang, 'የመገኘት መዝገብ ተሰርዟል።', 'Attendance record deleted.'));
       if (user) await loadWorkspaceData(user);
     } catch (err) {
       setStatusBanner((err as Error).message);
+    }
+  };
+
+  const handleBulkDeleteAttendance = async () => {
+    if (selectedAttendanceIds.length === 0 || bulkDeletingAttendance) return;
+    setBulkDeletingAttendance(true);
+    try {
+      const res = await apiFetch<{ deletedIds: string[] }>('/api/admin/attendance/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedAttendanceIds }),
+      });
+      const deletedSet = new Set(res.deletedIds || []);
+      setAttendance((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      setSelectedAttendanceIds([]);
+      setStatusBanner(
+        pickText(
+          lang,
+          `${deletedSet.size} የመገኘት መዝገብ(ዎች) ተሰርዘዋል።`,
+          `Deleted ${deletedSet.size} attendance record(s).`
+        )
+      );
+      if (user) await loadWorkspaceData(user);
+    } catch (err) {
+      setStatusBanner((err as Error).message);
+    } finally {
+      setBulkDeletingAttendance(false);
     }
   };
 
@@ -1644,7 +1818,10 @@ export function AdminPortal() {
                             </tr>
                           ) : (
                             pagedCardStudents.map((s) => {
-                              const deptMeta = DEPARTMENTS.find((d) => d.code === s.department) || DEPARTMENTS[6];
+                              const deptMeta =
+                                DEPARTMENTS.find((d) => d.code === s.department) ||
+                                DEPARTMENTS.find((d) => d.code === 'GEN') ||
+                                DEPARTMENTS[DEPARTMENTS.length - 1];
                               const isChecked = selectedPrintIds.includes(s.id);
                               const approvedDateIso = (s.approvedAt || s.createdAt).slice(0, 10);
                               return (
@@ -1840,7 +2017,7 @@ export function AdminPortal() {
             </div>
           )}
 
-          {/* ATTENDANCE SCANNER (Ethiopian Calendar + 10 per page pagination) */}
+          {/* ATTENDANCE SCANNER (Ethiopian Calendar + Sorting + Dept Checkboxes + Popup Feedback) */}
           {activeTab === 'attendance' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-5 space-y-4">
@@ -1995,87 +2172,369 @@ export function AdminPortal() {
                 <QrScannerBox
                   lang={lang}
                   onScan={(qrPayload) => handleCheckIn({ qrPayload, method: 'qr' })}
+                  feedback={attendancePopup}
                 />
+
+                {/* Department Checklist Check-In (with Checkboxes + Select All) */}
+                <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-[#3D2314]">
+                        {pickText(lang, 'በክፍል የመገኘት መዝገብ (Checklist)', 'Mark Attendance by Department')}
+                      </h4>
+                      <p className="text-[11px] text-[#6D4422]">
+                        {pickText(
+                          lang,
+                          'ክፍል ይምረጡ እና ተማሪዎችን በቼክ ቦክስ (ወይም ሁሉም) ይምረጡ',
+                          'Filter by department, tick students or select All, and mark present'
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowDeptChecklist((v) => !v)}
+                      className="px-2.5 py-1 text-[11px] font-semibold border border-[#DFD2BA] bg-white rounded-lg cursor-pointer"
+                    >
+                      {showDeptChecklist ? pickText(lang, 'ደብቅ', 'Hide') : pickText(lang, 'ክፈት', 'Open')}
+                    </button>
+                  </div>
+
+                  {showDeptChecklist && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={checklistDept}
+                          onChange={(e) => {
+                            setChecklistDept(e.target.value);
+                            setChecklistStudentIds([]);
+                          }}
+                          className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                        >
+                          <option value="ALL">{pickText(lang, 'ሁሉም ክፍሎች (All)', 'All Departments')}</option>
+                          {DEPARTMENTS.map((d) => (
+                            <option key={d.code} value={d.code}>
+                              {d.code} · {pickText(lang, d.nameAm, d.nameEn)}
+                            </option>
+                          ))}
+                        </select>
+
+                        {(() => {
+                          const unmarkedIds = checklistApprovedStudents
+                            .filter((s) => !markedOnSelectedDateIds.has(s.id))
+                            .map((s) => s.id);
+                          const allUnmarkedSelected =
+                            unmarkedIds.length > 0 && unmarkedIds.every((id) => checklistStudentIds.includes(id));
+                          return (
+                            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DFD2BA] bg-white text-xs font-semibold text-[#3D2314] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={allUnmarkedSelected}
+                                onChange={() =>
+                                  setChecklistStudentIds(allUnmarkedSelected ? [] : unmarkedIds)
+                                }
+                                className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer"
+                              />
+                              <span>{pickText(lang, `ሁሉም (${unmarkedIds.length})`, `All (${unmarkedIds.length})`)}</span>
+                            </label>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="max-h-52 overflow-y-auto rounded-lg border border-[#DFD2BA] bg-white divide-y divide-[#DFD2BA]/60">
+                        {checklistApprovedStudents.length === 0 ? (
+                          <div className="py-4 text-center text-xs text-[#6D4422]">
+                            {pickText(lang, 'የጸደቀ ተማሪ አልተገኘም።', 'No approved students in this department.')}
+                          </div>
+                        ) : (
+                          checklistApprovedStudents.map((s) => {
+                            const alreadyToday = markedOnSelectedDateIds.has(s.id);
+                            const isChecked = checklistStudentIds.includes(s.id);
+                            return (
+                              <label
+                                key={s.id}
+                                className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
+                                  alreadyToday ? 'bg-emerald-50/50 text-[#6D4422]' : 'hover:bg-[#FAF6EE] cursor-pointer'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    disabled={alreadyToday}
+                                    checked={alreadyToday || isChecked}
+                                    onChange={() =>
+                                      setChecklistStudentIds((prev) =>
+                                        prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+                                      )
+                                    }
+                                    className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer disabled:opacity-50"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-[#3D2314] truncate">{s.fullName}</div>
+                                    <div className="font-mono-tabular text-[10px] text-[#6D4422]">
+                                      {s.idNumber} · {s.department}
+                                    </div>
+                                  </div>
+                                </div>
+                                {alreadyToday && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold shrink-0">
+                                    {pickText(lang, 'ተገኝቷል', 'Present')}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={checklistStudentIds.length === 0 || bulkMarkingAttendance}
+                        onClick={handleBulkCheckIn}
+                        className="w-full py-2 text-xs font-semibold bg-[#5C1616] hover:bg-[#430E0E] disabled:opacity-45 text-white rounded-lg cursor-pointer"
+                      >
+                        {bulkMarkingAttendance
+                          ? pickText(lang, 'በመመዝገብ ላይ...', 'Marking present...')
+                          : pickText(
+                              lang,
+                              `የተመረጡትን (${checklistStudentIds.length}) ተገኝተዋል ብለህ መዝግብ`,
+                              `Mark Selected Present (${checklistStudentIds.length})`
+                            )}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="lg:col-span-7 rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[#DFD2BA] bg-[#F4ECE0] text-[#6D4422]">
-                        <th className="py-2.5 px-3">{pickText(lang, 'ቀን (ዓ.ም)', 'Date (E.C. / G.C.)')}</th>
-                        <th className="py-2.5 px-3">ID Number</th>
-                        <th className="py-2.5 px-3">Student</th>
-                        <th className="py-2.5 px-3">Dept</th>
-                        <th className="py-2.5 px-3">Session / Method</th>
-                        <th className="py-2.5 px-3 text-right">{pickText(lang, 'ሰርዝ', 'Actions')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#DFD2BA]">
-                      {pagedAttendance.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-[#6D4422]">
-                            No attendance check-ins recorded yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        pagedAttendance.map((a) => (
-                          <tr key={a.id}>
-                            <td className="py-2 px-3">
-                              <div className="font-medium text-[#3D2314]">{formatEthiopianDate(a.date, lang)}</div>
-                              <div className="font-mono-tabular text-[10px] text-[#6D4422]">{a.date}</div>
-                            </td>
-                            <td className="py-2 px-3 font-mono-tabular font-semibold text-[#5C1616]">{a.idNumber}</td>
-                            <td className="py-2 px-3">{a.studentName}</td>
-                            <td className="py-2 px-3 font-mono-tabular">{a.department}</td>
-                            <td className="py-2 px-3">
-                              {a.sessionLabel} · {a.method.toUpperCase()}
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAttendance(a.id)}
-                                className="p-1.5 rounded text-[#5C1616] hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                                title={pickText(lang, 'መዝገብ ሰርዝ', 'Delete attendance record')}
-                                aria-label={`Delete attendance for ${a.studentName}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+              <div className="lg:col-span-7 space-y-3">
+                {/* Attendance Sort & Filter Toolbar */}
+                <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={attendanceDeptFilter}
+                      onChange={(e) => {
+                        setAttendanceDeptFilter(e.target.value);
+                        setSelectedAttendanceIds([]);
+                      }}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                      aria-label="Filter attendance by department"
+                    >
+                      <option value="ALL">{pickText(lang, 'ሁሉም ክፍሎች (All)', 'All Departments')}</option>
+                      {DEPARTMENTS.map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.code} · {pickText(lang, d.nameAm, d.nameEn)}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="inline-flex rounded-lg border border-[#DFD2BA] overflow-hidden text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttendanceDateScope('all');
+                          setSelectedAttendanceIds([]);
+                        }}
+                        className={`px-2.5 py-1.5 font-semibold cursor-pointer ${
+                          attendanceDateScope === 'all' ? 'bg-[#5C1616] text-white' : 'bg-white text-[#6D4422]'
+                        }`}
+                      >
+                        {pickText(lang, 'ሁሉም ቀናት (All)', 'All Dates')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttendanceDateScope('selected');
+                          setSelectedAttendanceIds([]);
+                        }}
+                        className={`px-2.5 py-1.5 font-semibold cursor-pointer ${
+                          attendanceDateScope === 'selected' ? 'bg-[#5C1616] text-white' : 'bg-white text-[#6D4422]'
+                        }`}
+                      >
+                        {pickText(lang, 'የተመረጠው ቀን', 'Selected Date')}
+                      </button>
+                    </div>
+
+                    <select
+                      value={attendanceSortBy}
+                      onChange={(e) =>
+                        setAttendanceSortBy(e.target.value as 'date_desc' | 'date_asc' | 'dept_asc' | 'name_asc')
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                      aria-label="Sort attendance records"
+                    >
+                      <option value="date_desc">{pickText(lang, 'ቀን (አዲሱ መጀመሪያ)', 'Sort: Date (Newest)')}</option>
+                      <option value="date_asc">{pickText(lang, 'ቀን (የድሮው መጀመሪያ)', 'Sort: Date (Oldest)')}</option>
+                      <option value="dept_asc">{pickText(lang, 'በክፍል ቅደም ተከተል', 'Sort: Department')}</option>
+                      <option value="name_asc">{pickText(lang, 'በተማሪ ስም (A–Z)', 'Sort: Student Name')}</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {filteredSortedAttendance.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allFilteredIds = filteredSortedAttendance.map((a) => a.id);
+                          const allSelected =
+                            allFilteredIds.length > 0 &&
+                            allFilteredIds.every((id) => selectedAttendanceIds.includes(id));
+                          setSelectedAttendanceIds(allSelected ? [] : allFilteredIds);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-[#DFD2BA] bg-white hover:bg-[#F4ECE0] font-semibold text-[#3D2314] cursor-pointer"
+                      >
+                        {filteredSortedAttendance.every((a) => selectedAttendanceIds.includes(a.id))
+                          ? pickText(lang, 'ሁሉንም አንሳ', 'Unselect All')
+                          : pickText(
+                              lang,
+                              `ሁሉንም ምረጥ (${filteredSortedAttendance.length})`,
+                              `Select All (${filteredSortedAttendance.length})`
+                            )}
+                      </button>
+                    )}
+
+                    {selectedAttendanceIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bulkDeletingAttendance}
+                        onClick={handleBulkDeleteAttendance}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          {pickText(
+                            lang,
+                            `የተመረጡትን ሰርዝ (${selectedAttendanceIds.length})`,
+                            `Delete Selected (${selectedAttendanceIds.length})`
+                          )}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="px-4 py-2.5 border-t border-[#DFD2BA] bg-[#F4ECE0]/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D4422]">
-                  <span>
-                    {pickText(
-                      lang,
-                      `ገጽ ${safeAttendancePage} ከ ${attendanceTotalPages} (በገጽ 10 · ጠቅላላ ${attendance.length})`,
-                      `Page ${safeAttendancePage} of ${attendanceTotalPages} (10 per page · ${attendance.length} total)`
-                    )}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safeAttendancePage <= 1}
-                      onClick={() => setAttendancePage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      {pickText(lang, 'ቀዳሚ', 'Prev')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={safeAttendancePage >= attendanceTotalPages}
-                      onClick={() => setAttendancePage((p) => Math.min(attendanceTotalPages, p + 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
-                    >
-                      {pickText(lang, 'ቀጣይ', 'Next')}
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
+                <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#DFD2BA] bg-[#F4ECE0] text-[#6D4422]">
+                          <th className="py-2.5 pl-3 pr-1 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                pagedAttendance.length > 0 &&
+                                pagedAttendance.every((a) => selectedAttendanceIds.includes(a.id))
+                              }
+                              onChange={() => {
+                                const pageIds = pagedAttendance.map((a) => a.id);
+                                const allPageSelected =
+                                  pageIds.length > 0 && pageIds.every((id) => selectedAttendanceIds.includes(id));
+                                setSelectedAttendanceIds((prev) =>
+                                  allPageSelected
+                                    ? prev.filter((id) => !pageIds.includes(id))
+                                    : Array.from(new Set([...prev, ...pageIds]))
+                                );
+                              }}
+                              aria-label="Select all attendance rows on page"
+                              className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer"
+                            />
+                          </th>
+                          <th className="py-2.5 px-3">{pickText(lang, 'ቀን (ዓ.ም)', 'Date (E.C. / G.C.)')}</th>
+                          <th className="py-2.5 px-3">ID Number</th>
+                          <th className="py-2.5 px-3">Student</th>
+                          <th className="py-2.5 px-3">Dept</th>
+                          <th className="py-2.5 px-3">Session / Method</th>
+                          <th className="py-2.5 px-3 text-right">{pickText(lang, 'ሰርዝ', 'Actions')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#DFD2BA]">
+                        {pagedAttendance.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="py-8 text-center text-[#6D4422]">
+                              {pickText(lang, 'ምንም የመገኘት መዝገብ አልተገኘም።', 'No attendance check-ins recorded yet.')}
+                            </td>
+                          </tr>
+                        ) : (
+                          pagedAttendance.map((a) => {
+                            const isChecked = selectedAttendanceIds.includes(a.id);
+                            const deptMeta = DEPARTMENTS.find((d) => d.code === a.department);
+                            return (
+                              <tr key={a.id} className={isChecked ? 'bg-[#F4ECE0]/70' : undefined}>
+                                <td className="py-2 pl-3 pr-1 align-middle">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() =>
+                                      setSelectedAttendanceIds((prev) =>
+                                        prev.includes(a.id) ? prev.filter((id) => id !== a.id) : [...prev, a.id]
+                                      )
+                                    }
+                                    aria-label={`Select attendance for ${a.studentName}`}
+                                    className="w-3.5 h-3.5 accent-[#5C1616] cursor-pointer"
+                                  />
+                                </td>
+                                <td className="py-2 px-3">
+                                  <div className="font-medium text-[#3D2314]">{formatEthiopianDate(a.date, lang)}</div>
+                                  <div className="font-mono-tabular text-[10px] text-[#6D4422]">{a.date}</div>
+                                </td>
+                                <td className="py-2 px-3 font-mono-tabular font-semibold text-[#5C1616]">{a.idNumber}</td>
+                                <td className="py-2 px-3">{a.studentName}</td>
+                                <td className="py-2 px-3">
+                                  <span className="font-mono-tabular font-semibold text-[#3D2314]">{a.department}</span>
+                                  {deptMeta && (
+                                    <span className="block text-[10px] text-[#6D4422]">
+                                      {pickText(lang, deptMeta.nameAm, deptMeta.nameEn)}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3">
+                                  {a.sessionLabel} · {a.method.toUpperCase()}
+                                </td>
+                                <td className="py-2 px-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAttendance(a.id)}
+                                    className="p-1.5 rounded text-[#5C1616] hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                                    title={pickText(lang, 'መዝገብ ሰርዝ', 'Delete attendance record')}
+                                    aria-label={`Delete attendance for ${a.studentName}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="px-4 py-2.5 border-t border-[#DFD2BA] bg-[#F4ECE0]/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D4422]">
+                    <span>
+                      {pickText(
+                        lang,
+                        `ገጽ ${safeAttendancePage} ከ ${attendanceTotalPages} (በገጽ 10 · ጠቅላላ ${filteredSortedAttendance.length})`,
+                        `Page ${safeAttendancePage} of ${attendanceTotalPages} (10 per page · ${filteredSortedAttendance.length} total)`
+                      )}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeAttendancePage <= 1}
+                        onClick={() => setAttendancePage((p) => Math.max(1, p - 1))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        {pickText(lang, 'ቀዳሚ', 'Prev')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeAttendancePage >= attendanceTotalPages}
+                        onClick={() => setAttendancePage((p) => Math.min(attendanceTotalPages, p + 1))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DFD2BA] bg-white disabled:opacity-40 cursor-pointer"
+                      >
+                        {pickText(lang, 'ቀጣይ', 'Next')}
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2776,6 +3235,61 @@ export function AdminPortal() {
                 className="max-h-[65vh] w-auto object-contain rounded-lg"
               />
             </div>
+          </div>
+        </div>
+      )}
+      {attendancePopup && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] print:hidden">
+          <div
+            className={`rounded-2xl border-2 p-4 shadow-2xl flex items-start gap-3 ${
+              attendancePopup.status === 'present'
+                ? 'bg-emerald-950 border-emerald-400 text-white'
+                : attendancePopup.status === 'already'
+                  ? 'bg-amber-950 border-amber-400 text-white'
+                  : 'bg-[#430E0E] border-red-400 text-white'
+            }`}
+          >
+            {attendancePopup.photoDataUrl ? (
+              <img
+                src={attendancePopup.photoDataUrl}
+                alt={attendancePopup.studentName || 'Student'}
+                className="w-12 h-12 rounded-xl object-cover object-top border border-white/40 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                {attendancePopup.status === 'present' ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-300" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-amber-300" />
+                )}
+              </div>
+            )}
+
+            <div className="flex-1 min-w-0 space-y-0.5 text-xs">
+              <div className="font-bold text-sm">{attendancePopup.message}</div>
+              {attendancePopup.studentName && (
+                <div className="font-semibold text-white/95 truncate">{attendancePopup.studentName}</div>
+              )}
+              {(attendancePopup.idNumber || attendancePopup.department) && (
+                <div className="font-mono-tabular text-[11px] text-white/80">
+                  {attendancePopup.idNumber} {attendancePopup.department ? `· ${attendancePopup.department}` : ''}
+                </div>
+              )}
+              {attendancePopup.date && (
+                <div className="text-[11px] text-white/75">
+                  {formatEthiopianDate(attendancePopup.date, lang)} ({attendancePopup.date})
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => showAttendanceFeedback(null)}
+              className="p-1 text-white/70 hover:text-white cursor-pointer"
+              aria-label="Close attendance popup"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

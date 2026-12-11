@@ -1,6 +1,17 @@
 export type Language = 'am' | 'en';
 
-export type DepartmentCode = 'EDU' | 'MEZ' | 'ABN' | 'ART' | 'DIS' | 'FAM' | 'GEN';
+export type DepartmentCode = 'EDU' | 'MEZ' | 'ABN' | 'ART' | 'DIS' | 'FAM' | 'MED' | 'GEN';
+
+export const ALL_DEPARTMENT_CODES: DepartmentCode[] = [
+  'EDU',
+  'MEZ',
+  'ABN',
+  'ART',
+  'DIS',
+  'FAM',
+  'MED',
+  'GEN',
+];
 
 export type AdminRole = 'super_admin' | 'admin' | 'teacher';
 
@@ -65,9 +76,9 @@ export const DEPARTMENTS: DepartmentMeta[] = [
   },
   {
     code: 'DIS',
-    nameAm: 'ሥነ-ምግባርና ቁጥጥር',
+    nameAm: 'ሥነ ምግባርና ቁጥጥር',
     nameEn: 'Discipline & Guidance',
-    descriptionAm: 'የተማሪዎች ሥነ-ምግባር፣ የመገኘት ክትትል፣ መንፈሳዊ ምክር እና የካቴድራል ሥርዓት።',
+    descriptionAm: 'የተማሪዎች ሥነ ምግባር፣ የመገኘት ክትትል፣ መንፈሳዊ ምክር እና የካቴድራል ሥርዓት።',
     descriptionEn: 'Student conduct, attendance stewardship, pastoral guidance, and cathedral order.',
     defaultScheduleAm: 'እሑድ ጠዋት እና በጉባኤ ሰዓታት',
     defaultScheduleEn: 'Sundays & All Assembly Hours',
@@ -84,6 +95,17 @@ export const DEPARTMENTS: DepartmentMeta[] = [
     defaultScheduleEn: 'Sunday, 9:00 AM – 11:00 AM',
     roomOrHallAm: 'የቤተሰብ ጉባኤ አዳራሽ',
     roomOrHallEn: 'Family Fellowship Hall',
+  },
+  {
+    code: 'MED',
+    nameAm: 'ሚዲያ ክፍል',
+    nameEn: 'Media Dept',
+    descriptionAm: 'የካቴድራሉ እና የሰንበት ት/ቤቱ ዲጂታል ሚዲያ፣ ፎቶግራፍ፣ ቪዲዮ ቀረጻ እና ቀጥታ ስርጭት አገልግሎት።',
+    descriptionEn: 'Cathedral and Sunday School digital media, photography, video production, and livestream outreach.',
+    defaultScheduleAm: 'ቅዳሜ ከሰዓት እና እሑድ በጉባኤ ሰዓታት',
+    defaultScheduleEn: 'Saturdays & Sunday Assembly Hours',
+    roomOrHallAm: 'የሚዲያ እና የስቱዲዮ ክፍል',
+    roomOrHallEn: 'Media & Production Room',
   },
   {
     code: 'GEN',

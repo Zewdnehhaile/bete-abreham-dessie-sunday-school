@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   AdminRole,
+  ALL_DEPARTMENT_CODES,
   DepartmentCode,
   DEPARTMENTS,
   PublicSiteConfig,
@@ -51,7 +52,7 @@ import { sendTelegramMessage } from '../services/telegramBot.js';
 import { hashPassword, validatePhotoDataUrl } from '../utils/crypto.js';
 
 const router = Router();
-const VALID_DEPTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+const VALID_DEPTS: DepartmentCode[] = ALL_DEPARTMENT_CODES;
 
 // ---------- Live SSE Stream (Instant Staff Updates) ----------
 router.get('/stream', requireStaff, (req, res) => {
@@ -375,17 +376,93 @@ router.post('/attendance/check-in', requireStaff, async (req, res) => {
       return;
     }
 
-    const record = await recordAttendance({
+    const targetDate = typeof date === 'string' && date ? date : new Date().toISOString().slice(0, 10);
+    const { record, alreadyPresent } = await recordAttendance({
       studentId: student.id,
       studentName: student.fullName,
       idNumber: student.idNumber,
       department: student.department,
-      date: typeof date === 'string' && date ? date : new Date().toISOString().slice(0, 10),
+      date: targetDate,
       sessionLabel: typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'Sunday Assembly',
       method: method === 'qr' ? 'qr' : 'manual',
       markedBy: req.authUser!.username,
     });
-    res.status(201).json({ record, student });
+    res.status(alreadyPresent ? 200 : 201).json({ record, student, alreadyPresent });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/attendance/bulk-check-in', requireStaff, async (req, res) => {
+  try {
+    const { studentIds, date, sessionLabel } = req.body || {};
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one student to mark present.' });
+      return;
+    }
+
+    const targetDate = typeof date === 'string' && date ? date : new Date().toISOString().slice(0, 10);
+    const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'Sunday Assembly';
+    const allStudents = await listStudents();
+    const studentMap = new Map(allStudents.map((s) => [s.id, s]));
+
+    const added: unknown[] = [];
+    const alreadyPresent: unknown[] = [];
+
+    for (const rawId of studentIds) {
+      const student = studentMap.get(String(rawId));
+      if (!student || student.status !== 'approved') continue;
+      if (!canAccessDepartment(req.authUser!, student.department)) continue;
+
+      const result = await recordAttendance({
+        studentId: student.id,
+        studentName: student.fullName,
+        idNumber: student.idNumber,
+        department: student.department,
+        date: targetDate,
+        sessionLabel: label,
+        method: 'manual',
+        markedBy: req.authUser!.username,
+      });
+
+      if (result.alreadyPresent) {
+        alreadyPresent.push(result.record);
+      } else {
+        added.push(result.record);
+      }
+    }
+
+    res.status(201).json({
+      added,
+      alreadyPresent,
+      addedCount: added.length,
+      alreadyPresentCount: alreadyPresent.length,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/attendance/bulk-delete', requireStaff, async (req, res) => {
+  try {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json({ error: 'Select at least one attendance record.' });
+      return;
+    }
+
+    const deletedIds: string[] = [];
+    for (const rawId of ids) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      const existing = await getAttendanceById(id);
+      if (!existing) continue;
+      if (!canAccessDepartment(req.authUser!, existing.department)) continue;
+      const ok = await deleteAttendance(existing.id);
+      if (ok) deletedIds.push(existing.id);
+    }
+
+    res.json({ ok: true, deletedIds });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

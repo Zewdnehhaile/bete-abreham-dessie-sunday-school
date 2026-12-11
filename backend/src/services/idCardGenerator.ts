@@ -156,7 +156,10 @@ async function loadCrestImage() {
 async function drawFrontCard(ctx: CanvasRenderingContext2D, student: StudentRecord, offsetY = 0): Promise<void> {
   const W = 1012;
   const H = 638;
-  const deptMeta = DEPARTMENTS.find((d) => d.code === student.department) || DEPARTMENTS[6];
+  const deptMeta =
+    DEPARTMENTS.find((d) => d.code === student.department) ||
+    DEPARTMENTS.find((d) => d.code === 'GEN') ||
+    DEPARTMENTS[DEPARTMENTS.length - 1];
 
   ctx.save();
   ctx.translate(0, offsetY);

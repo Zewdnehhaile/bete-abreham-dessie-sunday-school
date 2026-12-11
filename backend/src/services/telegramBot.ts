@@ -8,7 +8,7 @@ import {
   ReplyKeyboardMarkup,
   Update,
 } from 'node-telegram-bot-api/node';
-import { DEPARTMENTS, DepartmentCode, StudentEditableFields, StudentRecord } from '../types.js';
+import { ALL_DEPARTMENT_CODES, DEPARTMENTS, DepartmentCode, StudentEditableFields, StudentRecord } from '../types.js';
 import { MAX_PHOTO_BYTES } from '../utils/crypto.js';
 import {
   BotWizardSession,
@@ -44,7 +44,7 @@ const inFlightRegistrations = new Set<string>();
 const processedMediaGroups = new Set<string>();
 const processedWebhookUpdates = new Map<number, number>();
 
-const VALID_DEPARTMENTS: DepartmentCode[] = ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'];
+const VALID_DEPARTMENTS: DepartmentCode[] = ALL_DEPARTMENT_CODES;
 
 const EDITABLE_FIELD_KEYS: Array<{ key: keyof StudentEditableFields; am: string; en: string }> = [
   { key: 'fullName', am: 'ሙሉ ስም', en: 'Full Name' },
@@ -295,7 +295,7 @@ async function resetSessionToIdle(session: BotWizardSession): Promise<BotWizardS
 function departmentInlineKeyboard(prefix: string, lang: 'am' | 'en'): InlineKeyboardButton[][] {
   return DEPARTMENTS.map((d) => [
     {
-      text: `${d.code} — ${lang === 'am' ? d.nameAm : d.nameEn}`,
+      text: `${d.code} · ${lang === 'am' ? d.nameAm : d.nameEn}`,
       callback_data: `${prefix}:${d.code}`,
     },
   ]);

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { ALL_DEPARTMENT_CODES } from '../types.js';
 import {
   clearSessionCookie,
   requireAuth,
@@ -63,7 +64,7 @@ router.post('/admin/bootstrap', async (req, res) => {
       username: 'Zewdneh',
       fullName: 'Zewdneh',
       role: 'super_admin',
-      departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+      departments: ALL_DEPARTMENT_CODES,
       telegramId: typeof telegramId === 'string' ? telegramId.trim() : '',
       active: true,
       passwordHash: hashPassword(password),
@@ -118,7 +119,7 @@ router.post('/admin/login', async (req, res) => {
         username: 'Zewdneh',
         fullName: storedZewdneh?.fullName || 'Zewdneh',
         role: 'super_admin',
-        departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+        departments: ALL_DEPARTMENT_CODES,
         telegramId: storedZewdneh?.telegramId,
       });
       setSessionCookie(res, req, token);
@@ -129,7 +130,7 @@ router.post('/admin/login', async (req, res) => {
           username: 'Zewdneh',
           fullName: storedZewdneh?.fullName || 'Zewdneh',
           role: 'super_admin',
-          departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+          departments: ALL_DEPARTMENT_CODES,
         },
       });
       return;
@@ -201,7 +202,7 @@ router.post('/admin/google', async (req, res) => {
           username: 'Zewdneh',
           fullName: storedZewdneh?.fullName || 'Zewdneh',
           role: 'super_admin',
-          departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+          departments: ALL_DEPARTMENT_CODES,
           telegramId: storedZewdneh?.telegramId,
         });
         setSessionCookie(res, req, token);
@@ -212,7 +213,7 @@ router.post('/admin/google', async (req, res) => {
             username: 'Zewdneh',
             fullName: storedZewdneh?.fullName || 'Zewdneh',
             role: 'super_admin',
-            departments: ['EDU', 'MEZ', 'ABN', 'ART', 'DIS', 'FAM', 'GEN'],
+            departments: ALL_DEPARTMENT_CODES,
           },
         });
         return;
