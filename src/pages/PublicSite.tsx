@@ -20,6 +20,7 @@ import {
   AlumniMemory,
   DepartmentCode,
   DEPARTMENTS,
+  findDepartmentMeta,
   Language,
   PublicSiteConfig,
 } from '../../shared/types';
@@ -813,7 +814,7 @@ export function PublicSite() {
           ) : (
             <div className="columns-1 md:columns-2 lg:columns-3 gap-6 space-y-6">
               {filteredMemories.map((mem) => {
-                const dept = DEPARTMENTS.find((d) => d.code === mem.department);
+                const dept = findDepartmentMeta(mem.department);
                 return (
                   <article
                     key={mem.id}

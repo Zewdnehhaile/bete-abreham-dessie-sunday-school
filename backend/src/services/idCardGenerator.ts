@@ -2,7 +2,7 @@ import { createCanvas, loadImage, registerFont, CanvasRenderingContext2D } from 
 import fs from 'fs';
 import path from 'path';
 import QRCode from 'qrcode';
-import { DEPARTMENTS, StudentRecord } from '../types.js';
+import { DEPARTMENTS, findDepartmentMeta, StudentRecord } from '../types.js';
 
 let fontsRegistered = false;
 
@@ -157,9 +157,8 @@ async function drawFrontCard(ctx: CanvasRenderingContext2D, student: StudentReco
   const W = 1012;
   const H = 638;
   const deptMeta =
-    DEPARTMENTS.find((d) => d.code === student.department) ||
-    DEPARTMENTS.find((d) => d.code === 'GEN') ||
-    DEPARTMENTS[DEPARTMENTS.length - 1];
+    findDepartmentMeta(student.department) ||
+    DEPARTMENTS[0];
 
   ctx.save();
   ctx.translate(0, offsetY);

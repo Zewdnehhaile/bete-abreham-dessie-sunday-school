@@ -37,8 +37,14 @@ import {
   BroadcastLog,
   DepartmentCode,
   DEPARTMENTS,
+  findDepartmentMeta,
+  findMainDepartmentForDeptCode,
+  formatDepartmentHierarchyLabel,
+  getSubDepartmentsForMain,
   Language,
   LessonItem,
+  MAIN_DEPARTMENTS,
+  MainDepartmentCode,
   PublicSiteConfig,
   StudentRecord,
   SupportTicket,
@@ -133,16 +139,42 @@ export function AdminPortal() {
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [showBellMenu, setShowBellMenu] = useState(false);
 
-  // Enroll / Edit form state
+  // Enroll / Edit form state (All 7 PDF Sections + 7-Main / 7-Sub Org Chart)
   const [formFullName, setFormFullName] = useState('');
+  const [formServiceTitle, setFormServiceTitle] = useState('');
   const [formBaptismalName, setFormBaptismalName] = useState('');
   const [formGender, setFormGender] = useState<'Male' | 'Female'>('Male');
+  const [formBirthDate, setFormBirthDate] = useState('');
   const [formAge, setFormAge] = useState(18);
-  const [formEducation, setFormEducation] = useState('');
+  const [formBirthPlace, setFormBirthPlace] = useState('');
+  const [formMaritalStatus, setFormMaritalStatus] = useState('');
+  const [formMotherName, setFormMotherName] = useState('');
+  const [formConfessorName, setFormConfessorName] = useState('');
+  const [formConfessorPhone, setFormConfessorPhone] = useState('');
+  const [formCity, setFormCity] = useState('ደሴ');
+  const [formSubCity, setFormSubCity] = useState('');
+  const [formKebele, setFormKebele] = useState('');
+  const [formNeighborhood, setFormNeighborhood] = useState('');
   const [formPhone, setFormPhone] = useState('');
-  const [formDept, setFormDept] = useState<DepartmentCode>('EDU');
-  const [formOccupation, setFormOccupation] = useState('');
+  const [formEmail, setFormEmail] = useState('');
+  const [formHouseNumber, setFormHouseNumber] = useState('');
+  const [formEmergencyName, setFormEmergencyName] = useState('');
+  const [formEmergencyRelation, setFormEmergencyRelation] = useState('');
+  const [formEmergencyPhone, setFormEmergencyPhone] = useState('');
   const [formEmergency, setFormEmergency] = useState('');
+  const [formEducation, setFormEducation] = useState('');
+  const [formFieldOfStudy, setFormFieldOfStudy] = useState('');
+  const [formOccupation, setFormOccupation] = useState('');
+  const [formWorkSector, setFormWorkSector] = useState('');
+  const [formSpiritualEducation, setFormSpiritualEducation] = useState('');
+  const [formYearJoinedEc, setFormYearJoinedEc] = useState('');
+  const [formServedOther, setFormServedOther] = useState<'yes' | 'no' | ''>('');
+  const [formPrevSundaySchool, setFormPrevSundaySchool] = useState('');
+  const [formMainDept, setFormMainDept] = useState<MainDepartmentCode>('EDU_MAIN');
+  const [formDept, setFormDept] = useState<DepartmentCode>('EDU');
+  const [formPreferredSkills, setFormPreferredSkills] = useState('');
+  const [formPledgeAccepted, setFormPledgeAccepted] = useState(false);
+  const [formMemberSignature, setFormMemberSignature] = useState('');
   const [formTelegramId, setFormTelegramId] = useState('');
   const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('');
   const [savingStudent, setSavingStudent] = useState(false);
@@ -566,33 +598,99 @@ export function AdminPortal() {
   );
   const totalBellAlerts = pendingRegistrationsCount + pendingEditsCount + openTicketsCount + pendingAlumniCount;
 
+  const handleMainDeptChange = (nextMain: MainDepartmentCode) => {
+    setFormMainDept(nextMain);
+    const mainMeta = MAIN_DEPARTMENTS.find((m) => m.code === nextMain);
+    if (!mainMeta) return;
+    if (!mainMeta.hasSubGroups && mainMeta.directDepartmentCode) {
+      setFormDept(mainMeta.directDepartmentCode);
+    } else if (mainMeta.subDepartmentCodes.length > 0) {
+      setFormDept(mainMeta.subDepartmentCodes[0]);
+    }
+  };
+
   const openEnrollModal = () => {
+    const initialDept: DepartmentCode = user?.departments[0] || 'EDU';
+    const initialMain = findMainDepartmentForDeptCode(initialDept)?.code || 'EDU_MAIN';
     setEditingStudent(null);
     setFormFullName('');
+    setFormServiceTitle('');
     setFormBaptismalName('');
     setFormGender('Male');
+    setFormBirthDate('');
     setFormAge(18);
-    setFormEducation('');
+    setFormBirthPlace('');
+    setFormMaritalStatus('');
+    setFormMotherName('');
+    setFormConfessorName('');
+    setFormConfessorPhone('');
+    setFormCity('ደሴ');
+    setFormSubCity('');
+    setFormKebele('');
+    setFormNeighborhood('');
     setFormPhone('');
-    setFormDept(user?.departments[0] || 'EDU');
-    setFormOccupation('');
+    setFormEmail('');
+    setFormHouseNumber('');
+    setFormEmergencyName('');
+    setFormEmergencyRelation('');
+    setFormEmergencyPhone('');
     setFormEmergency('');
+    setFormEducation('');
+    setFormFieldOfStudy('');
+    setFormOccupation('');
+    setFormWorkSector('');
+    setFormSpiritualEducation('');
+    setFormYearJoinedEc('');
+    setFormServedOther('');
+    setFormPrevSundaySchool('');
+    setFormMainDept(initialMain);
+    setFormDept(initialDept);
+    setFormPreferredSkills('');
+    setFormPledgeAccepted(false);
+    setFormMemberSignature('');
     setFormTelegramId('');
     setFormPhotoDataUrl('');
     setShowEnrollModal(true);
   };
 
   const openEditModal = (s: StudentRecord) => {
+    const resolvedMain = s.mainDepartment || findMainDepartmentForDeptCode(s.department)?.code || 'EDU_MAIN';
     setEditingStudent(s);
     setFormFullName(s.fullName);
+    setFormServiceTitle(s.serviceTitle || '');
     setFormBaptismalName(s.baptismalName);
     setFormGender(s.gender);
+    setFormBirthDate(s.birthDate || '');
     setFormAge(s.age);
-    setFormEducation(s.educationLevel);
+    setFormBirthPlace(s.birthPlace || '');
+    setFormMaritalStatus(s.maritalStatus || '');
+    setFormMotherName(s.motherName || '');
+    setFormConfessorName(s.confessorName || '');
+    setFormConfessorPhone(s.confessorPhone || '');
+    setFormCity(s.city || '');
+    setFormSubCity(s.subCity || '');
+    setFormKebele(s.kebele || '');
+    setFormNeighborhood(s.neighborhood || '');
     setFormPhone(s.phone);
-    setFormDept(s.department);
-    setFormOccupation(s.occupation);
+    setFormEmail(s.email || '');
+    setFormHouseNumber(s.houseNumber || '');
+    setFormEmergencyName(s.emergencyContactName || '');
+    setFormEmergencyRelation(s.emergencyContactRelation || '');
+    setFormEmergencyPhone(s.emergencyContactPhone || '');
     setFormEmergency(s.emergencyContact);
+    setFormEducation(s.educationLevel);
+    setFormFieldOfStudy(s.fieldOfStudy || '');
+    setFormOccupation(s.occupation);
+    setFormWorkSector(s.workSector || '');
+    setFormSpiritualEducation(s.spiritualEducationLevel || '');
+    setFormYearJoinedEc(s.yearJoinedEc || '');
+    setFormServedOther(s.servedOtherSundaySchool || '');
+    setFormPrevSundaySchool(s.previousSundaySchoolInfo || '');
+    setFormMainDept(resolvedMain);
+    setFormDept(s.department);
+    setFormPreferredSkills(s.preferredSkills || '');
+    setFormPledgeAccepted(Boolean(s.pledgeAccepted));
+    setFormMemberSignature(s.memberSignature || '');
     setFormTelegramId(s.telegramId || '');
     setFormPhotoDataUrl(s.photoDataUrl);
     setShowEnrollModal(true);
@@ -614,16 +712,49 @@ export function AdminPortal() {
     if (savingStudent) return;
     setSavingStudent(true);
     try {
+      const selectedMainMeta = MAIN_DEPARTMENTS.find((m) => m.code === formMainDept);
+      const effectiveDept: DepartmentCode =
+        selectedMainMeta && !selectedMainMeta.hasSubGroups && selectedMainMeta.directDepartmentCode
+          ? selectedMainMeta.directDepartmentCode
+          : formDept;
+
       const payload = {
         fullName: formFullName,
+        serviceTitle: formServiceTitle,
         baptismalName: formBaptismalName,
         gender: formGender,
+        birthDate: formBirthDate,
         age: formAge,
-        educationLevel: formEducation,
+        birthPlace: formBirthPlace,
+        maritalStatus: formMaritalStatus,
+        motherName: formMotherName,
+        confessorName: formConfessorName,
+        confessorPhone: formConfessorPhone,
+        city: formCity,
+        subCity: formSubCity,
+        kebele: formKebele,
+        neighborhood: formNeighborhood,
         phone: formPhone,
-        department: formDept,
-        occupation: formOccupation,
+        email: formEmail,
+        houseNumber: formHouseNumber,
+        emergencyContactName: formEmergencyName,
+        emergencyContactRelation: formEmergencyRelation,
+        emergencyContactPhone: formEmergencyPhone,
         emergencyContact: formEmergency,
+        educationLevel: formEducation,
+        fieldOfStudy: formFieldOfStudy,
+        occupation: formOccupation,
+        workSector: formWorkSector,
+        spiritualEducationLevel: formSpiritualEducation,
+        yearJoinedEc: formYearJoinedEc,
+        servedOtherSundaySchool: formServedOther || undefined,
+        previousSundaySchoolInfo: formServedOther === 'yes' ? formPrevSundaySchool : '',
+        mainDepartment: formMainDept,
+        subDepartment: selectedMainMeta?.hasSubGroups ? effectiveDept : '',
+        department: effectiveDept,
+        preferredSkills: formPreferredSkills,
+        pledgeAccepted: formPledgeAccepted,
+        memberSignature: formMemberSignature,
         telegramId: formTelegramId,
         photoDataUrl: formPhotoDataUrl,
       };
@@ -1819,9 +1950,8 @@ export function AdminPortal() {
                           ) : (
                             pagedCardStudents.map((s) => {
                               const deptMeta =
-                                DEPARTMENTS.find((d) => d.code === s.department) ||
-                                DEPARTMENTS.find((d) => d.code === 'GEN') ||
-                                DEPARTMENTS[DEPARTMENTS.length - 1];
+                                findDepartmentMeta(s.department) ||
+                                DEPARTMENTS[0];
                               const isChecked = selectedPrintIds.includes(s.id);
                               const approvedDateIso = (s.approvedAt || s.createdAt).slice(0, 10);
                               return (
@@ -2455,7 +2585,7 @@ export function AdminPortal() {
                         ) : (
                           pagedAttendance.map((a) => {
                             const isChecked = selectedAttendanceIds.includes(a.id);
-                            const deptMeta = DEPARTMENTS.find((d) => d.code === a.department);
+                            const deptMeta = findDepartmentMeta(a.department);
                             return (
                               <tr key={a.id} className={isChecked ? 'bg-[#F4ECE0]/70' : undefined}>
                                 <td className="py-2 pl-3 pr-1 align-middle">
@@ -2794,101 +2924,205 @@ export function AdminPortal() {
         </main>
       </div>
 
-      {/* Enroll / Edit Student Modal */}
-      {showEnrollModal && (
+      {/* Enroll / Edit Student Modal (Full 7-Section PDF Registration Form + Org Chart) */}
+      {showEnrollModal && (() => {
+        const selectedMainMeta = MAIN_DEPARTMENTS.find((m) => m.code === formMainDept);
+        const subOptions = getSubDepartmentsForMain(formMainDept);
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveStudent}
-            className="w-full max-w-xl rounded-2xl border border-[#C5933A] bg-[#FAF6EE] p-6 space-y-4 my-8"
+            className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border border-[#C5933A] bg-[#FAF6EE] p-6 space-y-5 my-4"
           >
-            <div className="flex items-center justify-between border-b border-[#DFD2BA] pb-3">
-              <h3 className="font-editorial text-xl font-bold text-[#5C1616]">
-                {editingStudent ? `Edit Student (${editingStudent.idNumber})` : 'Enroll New Student'}
-              </h3>
+            <div className="flex items-center justify-between border-b border-[#DFD2BA] pb-3 sticky top-0 bg-[#FAF6EE] z-10">
+              <div>
+                <h3 className="font-editorial text-xl font-bold text-[#5C1616]">
+                  {editingStudent
+                    ? pickText(lang, `አባል መረጃ አስተካክል (${editingStudent.idNumber})`, `Edit Member (${editingStudent.idNumber})`)
+                    : pickText(lang, 'አዲስ አባል መዝግብ (የአባላት ቅጽ)', 'Enroll New Member (Official Form)')}
+                </h3>
+                <p className="text-[11px] text-[#6D4422]">
+                  የቤተ አብርሃም ሰንበት ት/ቤት የአባላት መረጃ መመዝገቢያ ቅጽ
+                </p>
+              </div>
               <button type="button" onClick={() => setShowEnrollModal(false)} className="cursor-pointer">
                 <X className="w-5 h-5 text-[#6D4422]" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <input
-                type="text"
-                required
-                value={formFullName}
-                onChange={(e) => setFormFullName(e.target.value)}
-                placeholder="Full Name *"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <input
-                type="text"
-                value={formBaptismalName}
-                onChange={(e) => setFormBaptismalName(e.target.value)}
-                placeholder="Baptismal Name"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <select
-                value={formGender}
-                onChange={(e) => setFormGender(e.target.value as 'Male' | 'Female')}
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              >
-                <option value="Male">Male / ወንድ</option>
-                <option value="Female">Female / ሴት</option>
-              </select>
-              <input
-                type="number"
-                min={4}
-                max={99}
-                value={formAge}
-                onChange={(e) => setFormAge(Number(e.target.value))}
-                placeholder="Age"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <input
-                type="text"
-                value={formEducation}
-                onChange={(e) => setFormEducation(e.target.value)}
-                placeholder="Education Level"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <input
-                type="text"
-                value={formPhone}
-                onChange={(e) => setFormPhone(e.target.value)}
-                placeholder="Phone"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <select
-                value={formDept}
-                onChange={(e) => setFormDept(e.target.value as DepartmentCode)}
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              >
-                {DEPARTMENTS.map((d) => (
-                  <option key={d.code} value={d.code}>
-                    {d.code} · {d.nameEn}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={formOccupation}
-                onChange={(e) => setFormOccupation(e.target.value)}
-                placeholder="Occupation"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
-              />
-              <input
-                type="text"
-                value={formEmergency}
-                onChange={(e) => setFormEmergency(e.target.value)}
-                placeholder="Emergency Contact"
-                className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white sm:col-span-2"
-              />
-              <input
-                type="text"
-                value={formTelegramId}
-                onChange={(e) => setFormTelegramId(e.target.value)}
-                placeholder="Linked Telegram User ID (optional)"
-                className="px-3 py-2 font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white sm:col-span-2"
-              />
+            {/* Section 1: Personal Info */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '1. የግል መረጃ', '1. Personal Information (የግል መረጃ)')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                <input type="text" required value={formFullName} onChange={(e) => setFormFullName(e.target.value)} placeholder="ሙሉ ሥም / Full Name *" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formServiceTitle} onChange={(e) => setFormServiceTitle(e.target.value)} placeholder="የክህነት / አገልግሎት ማዕረግ (Service Title)" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <select value={formGender} onChange={(e) => setFormGender(e.target.value as 'Male' | 'Female')} className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white">
+                  <option value="Male">ወንድ / Male</option>
+                  <option value="Female">ሴት / Female</option>
+                </select>
+                <input type="text" value={formBirthDate} onChange={(e) => setFormBirthDate(e.target.value)} placeholder="የትውልድ ቀን / Birth Date (e.g. 1998-05-12)" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="number" min={4} max={99} value={formAge} onChange={(e) => setFormAge(Number(e.target.value))} placeholder="ዕድሜ / Age" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formBirthPlace} onChange={(e) => setFormBirthPlace(e.target.value)} placeholder="የትውልድ ቦታ / Birth Place" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formMaritalStatus} onChange={(e) => setFormMaritalStatus(e.target.value)} placeholder="የጋብቻ ሁኔታ / Marital Status" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formBaptismalName} onChange={(e) => setFormBaptismalName(e.target.value)} placeholder="የክርስትና ሥም / Baptismal Name" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formMotherName} onChange={(e) => setFormMotherName(e.target.value)} placeholder="የእናት ስም / Mother's Name" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formConfessorName} onChange={(e) => setFormConfessorName(e.target.value)} placeholder="የንስሐ አባት ሥም / Confessor Name" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white sm:col-span-2 lg:col-span-2" />
+                <input type="text" value={formConfessorPhone} onChange={(e) => setFormConfessorPhone(e.target.value)} placeholder="የንስሐ አባት ስልክ / Confessor Phone" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+              </div>
+            </div>
+
+            {/* Section 2: Address & Contact */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '2. አድራሻና የመገኛ መረጃ', '2. Address & Contact Information (አድራሻና የመገኛ መረጃ)')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <input type="text" value={formCity} onChange={(e) => setFormCity(e.target.value)} placeholder="ከተማ / City" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formSubCity} onChange={(e) => setFormSubCity(e.target.value)} placeholder="ክፍለ ከተማ / Sub-City" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formKebele} onChange={(e) => setFormKebele(e.target.value)} placeholder="ቀበሌ / Kebele" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formNeighborhood} onChange={(e) => setFormNeighborhood(e.target.value)} placeholder="ሰፈር / Neighborhood" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formPhone} onChange={(e) => setFormPhone(e.target.value)} placeholder="ስልክ ቁጥር / Phone" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="email" value={formEmail} onChange={(e) => setFormEmail(e.target.value)} placeholder="ኢሜል / Email" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formHouseNumber} onChange={(e) => setFormHouseNumber(e.target.value)} placeholder="የቤት ቁጥር / House No." className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formTelegramId} onChange={(e) => setFormTelegramId(e.target.value)} placeholder="Telegram ID (optional)" className="px-3 py-2 font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white" />
+              </div>
+            </div>
+
+            {/* Section 3: Emergency Contact */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '3. የአደጋ ጊዜ ተጠሪ', '3. Emergency Contact (የአደጋ ጊዜ ተጠሪ)')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <input type="text" value={formEmergencyName} onChange={(e) => setFormEmergencyName(e.target.value)} placeholder="ሥም / Contact Name" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formEmergencyRelation} onChange={(e) => setFormEmergencyRelation(e.target.value)} placeholder="ዝምድናው / Relationship" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formEmergencyPhone} onChange={(e) => setFormEmergencyPhone(e.target.value)} placeholder="ስልክ ቁጥር / Phone" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+              </div>
+            </div>
+
+            {/* Section 4: Education & Occupation */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '4. የትምህርት እና የሙያ መረጃ', '4. Education & Occupation (የትምህርት እና የሙያ መረጃ)')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <input type="text" value={formEducation} onChange={(e) => setFormEducation(e.target.value)} placeholder="የትምህርት ደረጃ / Education Level" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formFieldOfStudy} onChange={(e) => setFormFieldOfStudy(e.target.value)} placeholder="የትምህርት መስክ / Field of Study" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formOccupation} onChange={(e) => setFormOccupation(e.target.value)} placeholder="የሥራ ሁኔታ / Occupation" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formWorkSector} onChange={(e) => setFormWorkSector(e.target.value)} placeholder="የሥራ ዘርፍ / Work Sector" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+              </div>
+            </div>
+
+            {/* Section 5: Spiritual Life & Sunday School Experience */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '5. መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ', '5. Spiritual Life & Sunday School Experience')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <input type="text" value={formSpiritualEducation} onChange={(e) => setFormSpiritualEducation(e.target.value)} placeholder="መንፈሳዊ ትምህርት ደረጃ" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <input type="text" value={formYearJoinedEc} onChange={(e) => setFormYearJoinedEc(e.target.value)} placeholder="የገቡበት ዘመን (e.g. 2015 ዓ.ም)" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white" />
+                <select value={formServedOther} onChange={(e) => setFormServedOther(e.target.value as 'yes' | 'no' | '')} className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white">
+                  <option value="">በሌላ ሰ/ት/ቤት አገልግለዋል? (Select)</option>
+                  <option value="yes">አዎ / Yes</option>
+                  <option value="no">የለም / No</option>
+                </select>
+                {formServedOther === 'yes' && (
+                  <input type="text" value={formPrevSundaySchool} onChange={(e) => setFormPrevSundaySchool(e.target.value)} placeholder="የቀድሞ ሰ/ት/ቤት ሥምና የቆዩበት ጊዜ" className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white sm:col-span-3" />
+                )}
+              </div>
+            </div>
+
+            {/* Section 6: Cascading Department Selection (7 Main -> 7 Sub) */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '6. የክፍልና የአገልግሎት ምርጫ (7 ዋና / 7 ንዑስ)', '6. Department & Service Selection (7 Main / 7 Sub)')}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[#6D4422]">
+                    {pickText(lang, 'ዋና ማስተባበሪያ *', 'Main Coordinator *')}
+                  </span>
+                  <select
+                    value={formMainDept}
+                    onChange={(e) => handleMainDeptChange(e.target.value as MainDepartmentCode)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+                  >
+                    {MAIN_DEPARTMENTS.map((m) => (
+                      <option key={m.code} value={m.code}>
+                        {pickText(lang, m.nameAm, m.nameEn)}
+                        {m.hasSubGroups ? '' : pickText(lang, ' (ንዑስ የለውም)', ' (Standalone)')}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {selectedMainMeta?.hasSubGroups ? (
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-semibold text-[#6D4422]">
+                      {pickText(lang, 'ንዑስ ክፍል *', 'Sub-Department *')}
+                    </span>
+                    <select
+                      value={formDept}
+                      onChange={(e) => setFormDept(e.target.value as DepartmentCode)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+                    >
+                      {subOptions.map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.code} · {pickText(lang, d.nameAm, d.nameEn)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <div className="flex items-end">
+                    <div className="w-full px-3 py-2 rounded-lg border border-[#C5933A]/60 bg-[#F4ECE0] text-[#5C1616] text-[11px] font-medium">
+                      {pickText(
+                        lang,
+                        `ቀጥተኛ ዋና ማስተባበሪያ (${selectedMainMeta?.directDepartmentCode}) — ንዑስ ክፍል የለውም።`,
+                        `Standalone main coordinator (${selectedMainMeta?.directDepartmentCode}) — no sub-group.`
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  value={formPreferredSkills}
+                  onChange={(e) => setFormPreferredSkills(e.target.value)}
+                  placeholder="መሳተፍ የሚፈልጉበት / ችሎታ (Desired skills / participation)"
+                  className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white sm:col-span-2"
+                />
+              </div>
+            </div>
+
+            {/* Section 7: Covenant Pledge & Signature + Photo */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-1">
+                {pickText(lang, '7. የቃል ኪዳንና የዲስፕሊን ማእቀፍ እና ፎቶ', '7. Covenant & Discipline Pledge + ID Photo')}
+              </h4>
+              <p className="text-[11px] text-[#6D4422] italic bg-[#F4ECE0] border border-[#DFD2BA] rounded-lg px-3 py-2">
+                "ይህ ክፍል አባል መሆን የሚፈልግ ሰው የሰንበት ት/ቤቱን ደንብ ማክበሩን የሚያረጋግጥበት ነው።"
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs items-center">
+                <label className="inline-flex items-center gap-2 text-[#3D2314] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formPledgeAccepted}
+                    onChange={(e) => setFormPledgeAccepted(e.target.checked)}
+                    className="w-4 h-4 accent-[#5C1616]"
+                  />
+                  <span>{pickText(lang, 'አባሉ የሰንበት ት/ቤቱን ደንብ ለማክበር ተስማምቷል', 'Member agrees to Sunday School rules')}</span>
+                </label>
+                <input
+                  type="text"
+                  value={formMemberSignature}
+                  onChange={(e) => setFormMemberSignature(e.target.value)}
+                  placeholder="የአባሉ ፊርማ / Member Signature (Full Name)"
+                  className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-4">
@@ -2947,9 +3181,10 @@ export function AdminPortal() {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
-      {/* Full Student Registration Details Modal */}
+      {/* Full Student Registration Details Modal (All 7 PDF Sections) */}
       {detailStudent && (
         <div
           onClick={() => setDetailStudent(null)}
@@ -2957,13 +3192,13 @@ export function AdminPortal() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl border border-[#C5933A] bg-[#FAF6EE] overflow-hidden my-8"
+            className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border border-[#C5933A] bg-[#FAF6EE] my-4"
           >
-            <div className="px-5 py-3.5 bg-[#5C1616] text-[#FAF6EE] flex items-center justify-between gap-4">
+            <div className="px-5 py-3.5 bg-[#5C1616] text-[#FAF6EE] flex items-center justify-between gap-4 sticky top-0 z-10">
               <div>
                 <h3 className="font-editorial text-lg font-bold">{detailStudent.fullName}</h3>
                 <div className="font-mono-tabular text-xs text-[#E8C784]">
-                  {detailStudent.idNumber} · {detailStudent.department} · {detailStudent.status.toUpperCase()}
+                  {detailStudent.idNumber} · {formatDepartmentHierarchyLabel(detailStudent, lang)} · {detailStudent.status.toUpperCase()}
                 </div>
               </div>
               <button
@@ -2983,7 +3218,7 @@ export function AdminPortal() {
                     <button
                       type="button"
                       onClick={() => setInspectedStudent(detailStudent)}
-                      className="w-32 h-40 rounded-xl border-2 border-[#C5933A] overflow-hidden bg-[#EFE6D5] cursor-zoom-in block"
+                      className="w-28 h-36 rounded-xl border-2 border-[#C5933A] overflow-hidden bg-[#EFE6D5] cursor-zoom-in block"
                     >
                       <img
                         src={detailStudent.photoDataUrl}
@@ -2992,52 +3227,117 @@ export function AdminPortal() {
                       />
                     </button>
                   ) : (
-                    <div className="w-32 h-40 rounded-xl border border-[#DFD2BA] bg-[#EFE6D5] flex items-center justify-center text-[#6D4422]">
+                    <div className="w-28 h-36 rounded-xl border border-[#DFD2BA] bg-[#EFE6D5] flex items-center justify-center text-[#6D4422]">
                       No Photo
                     </div>
                   )}
                 </div>
 
-                <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+                <div className="flex-1 w-full space-y-4">
                   {[
-                    [pickText(lang, '1. ሙሉ ስም', '1. Full Name'), detailStudent.fullName],
-                    [pickText(lang, '2. የክርስትና ስም', '2. Baptismal Name'), detailStudent.baptismalName || '—'],
-                    [pickText(lang, '3. ጾታ', '3. Gender'), detailStudent.gender],
-                    [pickText(lang, '4. ዕድሜ', '4. Age'), String(detailStudent.age)],
-                    [pickText(lang, '5. የትምህርት ደረጃ', '5. Education Level'), detailStudent.educationLevel || '—'],
-                    [pickText(lang, '6. ስልክ ቁጥር', '6. Verified Phone'), detailStudent.phone || '—'],
-                    [
-                      pickText(lang, '7. ክፍል', '7. Department'),
-                      (() => {
-                        const d = DEPARTMENTS.find((x) => x.code === detailStudent.department);
-                        return d ? `${d.code} · ${pickText(lang, d.nameAm, d.nameEn)}` : detailStudent.department;
-                      })(),
-                    ],
-                    [pickText(lang, '8. ሥራ / ሙያ', '8. Occupation'), detailStudent.occupation || '—'],
-                    [
-                      pickText(lang, '9. የአደጋ ጊዜ ተጠሪ', '9. Emergency Contact'),
-                      detailStudent.emergencyContact || '—',
-                    ],
-                    [
-                      pickText(lang, '10. የቴሌግራም መለያ', 'Telegram Account'),
-                      detailStudent.telegramUsername
-                        ? `@${detailStudent.telegramUsername} (${detailStudent.telegramId || '—'})`
-                        : detailStudent.telegramId || '—',
-                    ],
-                    [
-                      pickText(lang, 'የተመዘገበበት ቀን', 'Registered Date'),
-                      `${formatEthiopianDate(detailStudent.createdAt.slice(0, 10), lang)} (${detailStudent.createdAt.slice(0, 10)})`,
-                    ],
-                    [
-                      pickText(lang, 'ሁኔታ / ያጸደቀው', 'Status / Approved By'),
-                      detailStudent.approvedBy
-                        ? `${detailStudent.status.toUpperCase()} · ${detailStudent.approvedBy}`
-                        : detailStudent.status.toUpperCase(),
-                    ],
-                  ].map(([label, val]) => (
-                    <div key={label} className="p-2.5 rounded-lg border border-[#DFD2BA] bg-white">
-                      <div className="text-[10px] text-[#6D4422] font-semibold">{label}</div>
-                      <div className="text-xs font-semibold text-[#3D2314] mt-0.5 break-words">{val}</div>
+                    {
+                      title: pickText(lang, '1. የግል መረጃ', '1. Personal Information'),
+                      items: [
+                        [pickText(lang, 'ሙሉ ሥም', 'Full Name'), detailStudent.fullName],
+                        [pickText(lang, 'የአገልግሎት ማዕረግ', 'Service Title'), detailStudent.serviceTitle || '—'],
+                        [pickText(lang, 'ጾታ', 'Gender'), detailStudent.gender],
+                        [pickText(lang, 'የትውልድ ቀን / ዕድሜ', 'Birth Date / Age'), `${detailStudent.birthDate || '—'} (${detailStudent.age})`],
+                        [pickText(lang, 'የትውልድ ቦታ', 'Birth Place'), detailStudent.birthPlace || '—'],
+                        [pickText(lang, 'የጋብቻ ሁኔታ', 'Marital Status'), detailStudent.maritalStatus || '—'],
+                        [pickText(lang, 'የክርስትና ሥም', 'Baptismal Name'), detailStudent.baptismalName || '—'],
+                        [pickText(lang, 'የእናት ስም', "Mother's Name"), detailStudent.motherName || '—'],
+                        [pickText(lang, 'የንስሐ አባት ሥም', 'Confessor Name'), detailStudent.confessorName || '—'],
+                        [pickText(lang, 'የንስሐ አባት ስልክ', 'Confessor Phone'), detailStudent.confessorPhone || '—'],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '2. አድራሻና የመገኛ መረጃ', '2. Address & Contact'),
+                      items: [
+                        [pickText(lang, 'ከተማ / ክፍለ ከተማ', 'City / Sub-City'), `${detailStudent.city || '—'} / ${detailStudent.subCity || '—'}`],
+                        [pickText(lang, 'ቀበሌ / ሰፈር', 'Kebele / Neighborhood'), `${detailStudent.kebele || '—'} / ${detailStudent.neighborhood || '—'}`],
+                        [pickText(lang, 'ስልክ ቁጥር', 'Verified Phone'), detailStudent.phone || '—'],
+                        [pickText(lang, 'ኢሜል / የቤት ቁጥር', 'Email / House No.'), `${detailStudent.email || '—'} / ${detailStudent.houseNumber || '—'}`],
+                        [
+                          pickText(lang, 'የቴሌግራም መለያ', 'Telegram Account'),
+                          detailStudent.telegramUsername
+                            ? `@${detailStudent.telegramUsername} (${detailStudent.telegramId || '—'})`
+                            : detailStudent.telegramId || '—',
+                        ],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '3. የአደጋ ጊዜ ተጠሪ', '3. Emergency Contact'),
+                      items: [
+                        [pickText(lang, 'ሥም', 'Name'), detailStudent.emergencyContactName || '—'],
+                        [pickText(lang, 'ዝምድናው', 'Relationship'), detailStudent.emergencyContactRelation || '—'],
+                        [pickText(lang, 'ስልክ ቁጥር', 'Phone'), detailStudent.emergencyContactPhone || detailStudent.emergencyContact || '—'],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '4. የትምህርት እና የሙያ መረጃ', '4. Education & Occupation'),
+                      items: [
+                        [pickText(lang, 'የትምህርት ደረጃ', 'Education Level'), detailStudent.educationLevel || '—'],
+                        [pickText(lang, 'የትምህርት መስክ', 'Field of Study'), detailStudent.fieldOfStudy || '—'],
+                        [pickText(lang, 'የሥራ ሁኔታ', 'Occupation'), detailStudent.occupation || '—'],
+                        [pickText(lang, 'የሥራ ዘርፍ', 'Work Sector'), detailStudent.workSector || '—'],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '5. መንፈሳዊ ሕይወትና የሰ/ት/ቤት ልምድ', '5. Spiritual Life & Experience'),
+                      items: [
+                        [pickText(lang, 'መንፈሳዊ ትምህርት ደረጃ', 'Spiritual Education'), detailStudent.spiritualEducationLevel || '—'],
+                        [pickText(lang, 'የገቡበት ዘመን', 'Year Joined'), detailStudent.yearJoinedEc || '—'],
+                        [
+                          pickText(lang, 'በሌላ ሰ/ት/ቤት አገልግለዋል?', 'Served Elsewhere?'),
+                          detailStudent.servedOtherSundaySchool === 'yes'
+                            ? `${pickText(lang, 'አዎ', 'Yes')} — ${detailStudent.previousSundaySchoolInfo || '—'}`
+                            : detailStudent.servedOtherSundaySchool === 'no'
+                              ? pickText(lang, 'የለም', 'No')
+                              : '—',
+                        ],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '6. የክፍልና የአገልግሎት ምርጫ', '6. Department & Service Selection'),
+                      items: [
+                        [pickText(lang, 'ዋና / ንዑስ ክፍል', 'Department Path'), formatDepartmentHierarchyLabel(detailStudent, lang)],
+                        [pickText(lang, 'ችሎታ / ፍላጎት', 'Skills & Participation'), detailStudent.preferredSkills || '—'],
+                      ],
+                    },
+                    {
+                      title: pickText(lang, '7. የቃል ኪዳን ማእቀፍ እና ሁኔታ', '7. Covenant Pledge & Status'),
+                      items: [
+                        [
+                          pickText(lang, 'ቃል ኪዳን / ፊርማ', 'Pledge / Signature'),
+                          detailStudent.pledgeAccepted
+                            ? `✅ ${detailStudent.memberSignature || pickText(lang, 'ተስማምቷል', 'Agreed')}`
+                            : '—',
+                        ],
+                        [
+                          pickText(lang, 'የተመዘገበበት ቀን', 'Registered Date'),
+                          `${formatEthiopianDate(detailStudent.createdAt.slice(0, 10), lang)} (${detailStudent.createdAt.slice(0, 10)})`,
+                        ],
+                        [
+                          pickText(lang, 'ሁኔታ / ያጸደቀው', 'Status / Approved By'),
+                          detailStudent.approvedBy
+                            ? `${detailStudent.status.toUpperCase()} · ${detailStudent.approvedBy}`
+                            : detailStudent.status.toUpperCase(),
+                        ],
+                      ],
+                    },
+                  ].map((section) => (
+                    <div key={section.title} className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#5C1616] border-b border-[#DFD2BA] pb-0.5">
+                        {section.title}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {section.items.map(([label, val]) => (
+                          <div key={label} className="p-2 rounded-lg border border-[#DFD2BA] bg-white">
+                            <div className="text-[10px] text-[#6D4422] font-semibold">{label}</div>
+                            <div className="text-xs font-semibold text-[#3D2314] mt-0.5 break-words">{val}</div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>

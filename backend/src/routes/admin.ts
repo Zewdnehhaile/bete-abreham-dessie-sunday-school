@@ -2,8 +2,14 @@ import { Router } from 'express';
 import {
   AdminRole,
   ALL_DEPARTMENT_CODES,
+  composeEmergencyContact,
   DepartmentCode,
   DEPARTMENTS,
+  deriveAgeFromBirthDate,
+  findMainDepartmentForDeptCode,
+  findMainDepartmentMeta,
+  LEGACY_DEPARTMENTS,
+  MainDepartmentCode,
   PublicSiteConfig,
   StudentEditableFields,
 } from '../types.js';
@@ -98,12 +104,19 @@ router.get('/overview', requireStaff, async (req, res) => {
       (a) => a.date === todayStr && (user.role !== 'teacher' || canAccessDepartment(user, a.department))
     );
 
-    const byDepartment = DEPARTMENTS.map((d) => ({
+    const activeCounts = DEPARTMENTS.map((d) => ({
       code: d.code,
       nameAm: d.nameAm,
       nameEn: d.nameEn,
       count: scopedStudents.filter((s) => s.department === d.code && s.status === 'approved').length,
     }));
+    const legacyCounts = LEGACY_DEPARTMENTS.map((d) => ({
+      code: d.code,
+      nameAm: d.nameAm,
+      nameEn: d.nameEn,
+      count: scopedStudents.filter((s) => s.department === d.code && s.status === 'approved').length,
+    })).filter((item) => item.count > 0);
+    const byDepartment = [...activeCounts, ...legacyCounts];
 
     // Last 7 days attendance trend
     const trend: Array<{ date: string; count: number }> = [];
@@ -147,6 +160,55 @@ router.get('/students', requireStaff, async (req, res) => {
   }
 });
 
+const PDF_STRING_FIELDS: Array<keyof StudentEditableFields> = [
+  'fullName',
+  'serviceTitle',
+  'birthDate',
+  'birthPlace',
+  'maritalStatus',
+  'baptismalName',
+  'motherName',
+  'confessorName',
+  'confessorPhone',
+  'city',
+  'subCity',
+  'kebele',
+  'neighborhood',
+  'phone',
+  'email',
+  'houseNumber',
+  'emergencyContactName',
+  'emergencyContactRelation',
+  'emergencyContactPhone',
+  'emergencyContact',
+  'educationLevel',
+  'fieldOfStudy',
+  'occupation',
+  'workSector',
+  'spiritualEducationLevel',
+  'yearJoinedEc',
+  'previousSundaySchoolInfo',
+  'preferredSkills',
+  'memberSignature',
+];
+
+function resolveDeptHierarchy(
+  deptInput: DepartmentCode,
+  mainDeptInput?: unknown
+): { department: DepartmentCode; mainDepartment?: MainDepartmentCode; subDepartment?: DepartmentCode } {
+  const explicitMain = typeof mainDeptInput === 'string' ? findMainDepartmentMeta(mainDeptInput) : undefined;
+  const mainMeta = explicitMain || findMainDepartmentForDeptCode(deptInput);
+  if (mainMeta && !mainMeta.hasSubGroups) {
+    const code = (mainMeta.directDepartmentCode || deptInput) as DepartmentCode;
+    return { department: code, mainDepartment: mainMeta.code, subDepartment: undefined };
+  }
+  return {
+    department: deptInput,
+    mainDepartment: mainMeta?.code,
+    subDepartment: deptInput,
+  };
+}
+
 router.post('/students', requireAdminOrSuper, async (req, res) => {
   try {
     const body = req.body || {};
@@ -165,18 +227,66 @@ router.post('/students', requireAdminOrSuper, async (req, res) => {
       return;
     }
 
+    const hierarchy = resolveDeptHierarchy(dept, body.mainDepartment);
+    const derivedAge = deriveAgeFromBirthDate(typeof body.birthDate === 'string' ? body.birthDate : undefined);
+    const resolvedAge =
+      body.age !== undefined && body.age !== '' && Number(body.age) > 0
+        ? Math.max(4, Math.min(99, Number(body.age)))
+        : derivedAge || 18;
+    const emergencyContact = composeEmergencyContact(
+      body.emergencyContactName,
+      body.emergencyContactRelation,
+      body.emergencyContactPhone,
+      body.emergencyContact
+    );
+    const pledgeAccepted = Boolean(body.pledgeAccepted);
+
     const isApproved = body.status !== 'pending';
     const approverName = req.authUser!.fullName || req.authUser!.username;
     const created = await createStudent({
       fullName: body.fullName.trim(),
+      serviceTitle: String(body.serviceTitle || '').trim() || undefined,
       baptismalName: String(body.baptismalName || '').trim(),
       gender: body.gender === 'Female' ? 'Female' : 'Male',
-      age: Math.max(4, Math.min(99, Number(body.age) || 18)),
-      educationLevel: String(body.educationLevel || '').trim(),
+      birthDate: String(body.birthDate || '').trim() || undefined,
+      age: resolvedAge,
+      birthPlace: String(body.birthPlace || '').trim() || undefined,
+      maritalStatus: String(body.maritalStatus || '').trim() || undefined,
+      motherName: String(body.motherName || '').trim() || undefined,
+      confessorName: String(body.confessorName || '').trim() || undefined,
+      confessorPhone: String(body.confessorPhone || '').trim() || undefined,
+      city: String(body.city || '').trim() || undefined,
+      subCity: String(body.subCity || '').trim() || undefined,
+      kebele: String(body.kebele || '').trim() || undefined,
+      neighborhood: String(body.neighborhood || '').trim() || undefined,
       phone: String(body.phone || '').trim(),
-      department: dept,
+      email: String(body.email || '').trim() || undefined,
+      houseNumber: String(body.houseNumber || '').trim() || undefined,
+      emergencyContactName: String(body.emergencyContactName || '').trim() || undefined,
+      emergencyContactRelation: String(body.emergencyContactRelation || '').trim() || undefined,
+      emergencyContactPhone: String(body.emergencyContactPhone || '').trim() || undefined,
+      emergencyContact,
+      educationLevel: String(body.educationLevel || '').trim(),
+      fieldOfStudy: String(body.fieldOfStudy || '').trim() || undefined,
       occupation: String(body.occupation || '').trim(),
-      emergencyContact: String(body.emergencyContact || '').trim(),
+      workSector: String(body.workSector || '').trim() || undefined,
+      spiritualEducationLevel: String(body.spiritualEducationLevel || '').trim() || undefined,
+      yearJoinedEc: String(body.yearJoinedEc || '').trim() || undefined,
+      servedOtherSundaySchool:
+        body.servedOtherSundaySchool === 'yes' || body.servedOtherSundaySchool === 'no'
+          ? body.servedOtherSundaySchool
+          : undefined,
+      previousSundaySchoolInfo:
+        body.servedOtherSundaySchool === 'yes'
+          ? String(body.previousSundaySchoolInfo || '').trim() || undefined
+          : undefined,
+      mainDepartment: hierarchy.mainDepartment,
+      subDepartment: hierarchy.subDepartment,
+      department: hierarchy.department,
+      preferredSkills: String(body.preferredSkills || '').trim() || undefined,
+      pledgeAccepted,
+      memberSignature: String(body.memberSignature || '').trim() || undefined,
+      pledgeSignedAt: pledgeAccepted ? new Date().toISOString() : undefined,
       photoDataUrl: photoCheck.value,
       telegramId: body.telegramId ? String(body.telegramId).trim() : undefined,
       parentTelegramId: body.parentTelegramId ? String(body.parentTelegramId).trim() : undefined,
@@ -204,20 +314,57 @@ router.patch('/students/:id', requireAdminOrSuper, async (req, res) => {
     const body = req.body || {};
     const patch: Record<string, unknown> = {};
 
-    const stringKeys: Array<keyof StudentEditableFields> = [
-      'fullName',
-      'baptismalName',
-      'educationLevel',
-      'phone',
-      'occupation',
-      'emergencyContact',
-    ];
-    for (const k of stringKeys) {
+    for (const k of PDF_STRING_FIELDS) {
       if (typeof body[k] === 'string') patch[k] = body[k].trim();
     }
     if (body.gender === 'Male' || body.gender === 'Female') patch.gender = body.gender;
-    if (body.age !== undefined) patch.age = Math.max(4, Math.min(99, Number(body.age) || existing.age));
-    if (body.department && VALID_DEPTS.includes(body.department)) patch.department = body.department;
+    if (body.servedOtherSundaySchool === 'yes' || body.servedOtherSundaySchool === 'no') {
+      patch.servedOtherSundaySchool = body.servedOtherSundaySchool;
+      if (body.servedOtherSundaySchool === 'no') patch.previousSundaySchoolInfo = '';
+    }
+    if (body.age !== undefined) {
+      patch.age = Math.max(4, Math.min(99, Number(body.age) || existing.age));
+    } else if (typeof body.birthDate === 'string') {
+      const derived = deriveAgeFromBirthDate(body.birthDate);
+      if (derived) patch.age = derived;
+    }
+
+    if (
+      body.emergencyContactName !== undefined ||
+      body.emergencyContactRelation !== undefined ||
+      body.emergencyContactPhone !== undefined
+    ) {
+      patch.emergencyContact = composeEmergencyContact(
+        body.emergencyContactName ?? existing.emergencyContactName,
+        body.emergencyContactRelation ?? existing.emergencyContactRelation,
+        body.emergencyContactPhone ?? existing.emergencyContactPhone,
+        body.emergencyContact ?? existing.emergencyContact
+      );
+    }
+
+    if (body.department && VALID_DEPTS.includes(body.department)) {
+      const hierarchy = resolveDeptHierarchy(body.department, body.mainDepartment);
+      patch.department = hierarchy.department;
+      patch.mainDepartment = hierarchy.mainDepartment;
+      patch.subDepartment = hierarchy.subDepartment ?? '';
+    } else if (body.mainDepartment !== undefined) {
+      const mainMeta = findMainDepartmentMeta(body.mainDepartment);
+      if (mainMeta) {
+        patch.mainDepartment = mainMeta.code;
+        if (!mainMeta.hasSubGroups && mainMeta.directDepartmentCode) {
+          patch.department = mainMeta.directDepartmentCode;
+          patch.subDepartment = '';
+        }
+      }
+    }
+
+    if (typeof body.pledgeAccepted === 'boolean') {
+      patch.pledgeAccepted = body.pledgeAccepted;
+      if (body.pledgeAccepted && !existing.pledgeSignedAt) {
+        patch.pledgeSignedAt = new Date().toISOString();
+      }
+    }
+
     if (body.telegramId !== undefined) patch.telegramId = String(body.telegramId).trim();
     if (body.parentTelegramId !== undefined) patch.parentTelegramId = String(body.parentTelegramId).trim();
 

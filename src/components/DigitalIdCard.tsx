@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { DEPARTMENTS, Language, StudentRecord } from '../../shared/types';
+import { DEPARTMENTS, findDepartmentMeta, Language, StudentRecord } from '../../shared/types';
 import { pickText } from '../lib/i18n';
 
 export type DigitalIdCardMode = 'single-flip' | 'both' | 'front-only' | 'back-only';
@@ -16,9 +16,8 @@ export function DigitalIdCard({ student, lang, mode = 'single-flip', compact = f
   const [flipped, setFlipped] = useState(false);
   const [qrUrl, setQrUrl] = useState<string>('');
   const dept =
-    DEPARTMENTS.find((d) => d.code === student.department) ||
-    DEPARTMENTS.find((d) => d.code === 'GEN') ||
-    DEPARTMENTS[DEPARTMENTS.length - 1];
+    findDepartmentMeta(student.department) ||
+    DEPARTMENTS[0];
 
   useEffect(() => {
     let active = true;

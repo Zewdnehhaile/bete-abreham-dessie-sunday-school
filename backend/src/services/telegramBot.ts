@@ -8,7 +8,20 @@ import {
   ReplyKeyboardMarkup,
   Update,
 } from 'node-telegram-bot-api/node';
-import { ALL_DEPARTMENT_CODES, DEPARTMENTS, DepartmentCode, StudentEditableFields, StudentRecord } from '../types.js';
+import {
+  ALL_DEPARTMENT_CODES,
+  composeEmergencyContact,
+  DepartmentCode,
+  deriveAgeFromBirthDate,
+  findDepartmentMeta,
+  findMainDepartmentMeta,
+  formatDepartmentHierarchyLabel,
+  getSubDepartmentsForMain,
+  MAIN_DEPARTMENTS,
+  MainDepartmentCode,
+  StudentEditableFields,
+  StudentRecord,
+} from '../types.js';
 import { MAX_PHOTO_BYTES } from '../utils/crypto.js';
 import {
   BotWizardSession,
@@ -48,14 +61,32 @@ const VALID_DEPARTMENTS: DepartmentCode[] = ALL_DEPARTMENT_CODES;
 
 const EDITABLE_FIELD_KEYS: Array<{ key: keyof StudentEditableFields; am: string; en: string }> = [
   { key: 'fullName', am: 'ሙሉ ስም', en: 'Full Name' },
+  { key: 'serviceTitle', am: 'የአገልግሎት ማዕረግ', en: 'Service Title' },
   { key: 'baptismalName', am: 'የክርስትና ስም', en: 'Baptismal Name' },
   { key: 'gender', am: 'ጾታ', en: 'Gender' },
+  { key: 'birthDate', am: 'የትውልድ ቀን', en: 'Birth Date' },
   { key: 'age', am: 'ዕድሜ', en: 'Age' },
-  { key: 'educationLevel', am: 'የትምህርት ደረጃ', en: 'Education Level' },
+  { key: 'birthPlace', am: 'የትውልድ ቦታ', en: 'Birth Place' },
+  { key: 'maritalStatus', am: 'የጋብቻ ሁኔታ', en: 'Marital Status' },
+  { key: 'motherName', am: 'የእናት ስም', en: "Mother's Name" },
+  { key: 'confessorName', am: 'የንስሐ አባት ስም', en: 'Confessor Name' },
+  { key: 'confessorPhone', am: 'የንስሐ አባት ስልክ', en: 'Confessor Phone' },
+  { key: 'city', am: 'ከተማ', en: 'City' },
+  { key: 'subCity', am: 'ክፍለ ከተማ', en: 'Sub-City' },
+  { key: 'kebele', am: 'ቀበሌ', en: 'Kebele' },
+  { key: 'neighborhood', am: 'ሰፈር', en: 'Neighborhood' },
   { key: 'phone', am: 'ስልክ ቁጥር', en: 'Verified Phone' },
-  { key: 'department', am: 'ክፍል', en: 'Department' },
-  { key: 'occupation', am: 'ሥራ', en: 'Occupation' },
+  { key: 'email', am: 'ኢሜል', en: 'Email' },
+  { key: 'houseNumber', am: 'የቤት ቁጥር', en: 'House Number' },
   { key: 'emergencyContact', am: 'የአደጋ ጊዜ ተጠሪ', en: 'Emergency Contact' },
+  { key: 'educationLevel', am: 'የትምህርት ደረጃ', en: 'Education Level' },
+  { key: 'fieldOfStudy', am: 'የትምህርት መስክ', en: 'Field of Study' },
+  { key: 'occupation', am: 'የሥራ ሁኔታ', en: 'Occupation' },
+  { key: 'workSector', am: 'የሥራ ዘርፍ', en: 'Work Sector' },
+  { key: 'spiritualEducationLevel', am: 'መንፈሳዊ ትምህርት', en: 'Spiritual Education' },
+  { key: 'yearJoinedEc', am: 'የገቡበት ዘመን', en: 'Year Joined' },
+  { key: 'department', am: 'ክፍል', en: 'Department' },
+  { key: 'preferredSkills', am: 'ችሎታ / ፍላጎት', en: 'Skills & Service' },
   { key: 'photoDataUrl', am: 'ፎቶ', en: 'Student Photo' },
 ];
 
@@ -292,13 +323,38 @@ async function resetSessionToIdle(session: BotWizardSession): Promise<BotWizardS
   return session;
 }
 
-function departmentInlineKeyboard(prefix: string, lang: 'am' | 'en'): InlineKeyboardButton[][] {
-  return DEPARTMENTS.map((d) => [
+function skipInlineKeyboard(step: number, lang: 'am' | 'en'): InlineKeyboardButton[][] {
+  return [[{ text: t(lang, '⏭️ ዝለል (አማራጭ)', '⏭️ Skip (Optional)'), callback_data: `reg_skip:${step}` }]];
+}
+
+function mainDepartmentInlineKeyboard(prefix: string, lang: 'am' | 'en'): InlineKeyboardButton[][] {
+  return MAIN_DEPARTMENTS.map((m) => {
+    const label = lang === 'am' ? m.nameAm : m.nameEn;
+    const suffix = m.hasSubGroups ? (lang === 'am' ? ' ▸' : ' ▸') : '';
+    return [
+      {
+        text: `${label}${suffix}`,
+        callback_data: `${prefix}:${m.code}`,
+      },
+    ];
+  });
+}
+
+function subDepartmentInlineKeyboard(
+  mainCode: string,
+  prefix: string,
+  backCallback: string,
+  lang: 'am' | 'en'
+): InlineKeyboardButton[][] {
+  const subs = getSubDepartmentsForMain(mainCode);
+  const rows: InlineKeyboardButton[][] = subs.map((d) => [
     {
       text: `${d.code} · ${lang === 'am' ? d.nameAm : d.nameEn}`,
       callback_data: `${prefix}:${d.code}`,
     },
   ]);
+  rows.push([{ text: t(lang, '⬅️ ወደ ዋና ማስተባበሪያ ተመለስ', '⬅️ Back to Main Coordinators'), callback_data: backCallback }]);
+  return rows;
 }
 
 async function resolveVerifiedStudents(telegramId: string): Promise<StudentRecord[]> {
@@ -397,13 +453,14 @@ export function startTelegramBot(): void {
   const promptRegistrationStep = async (chatId: number, session: BotWizardSession) => {
     const l = session.lang;
     switch (session.step) {
+      // ---- Section 1: የግል መረጃ (Personal Information) ----
       case 1:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(
             l,
-            '📝 የሰንበት ት/ቤት የውስጥ አባላት ምዝገባ\n1/10 — ሙሉ ስምዎን (ከነአያት) ያስገቡ፦',
-            '📝 Sunday School Internal Member Registration\n1/10 — Enter your Full Name:'
+            '📋 የቤተ አብርሃም ሰንበት ት/ቤት የአባላት መረጃ መመዝገቢያ ቅጽ\n\n[ክፍል 1/7 — የግል መረጃ]\nሙሉ ሥምዎን (ከነአያት) ያስገቡ፦',
+            '📋 Bete Abreham Sunday School Member Registration Form\n\n[Section 1/7 — Personal Information]\nEnter your Full Name:'
           ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
@@ -411,14 +468,30 @@ export function startTelegramBot(): void {
       case 2:
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(l, '2/10 — የክርስትና ስምዎን ያስገቡ፦', '2/10 — Enter your Baptismal Name:'),
-          reply_markup: cancelOnlyReplyMarkup(l),
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየክህነት ወይም የአገልግሎት ማዕረግ ይምረጡ ወይም ይጻፉ፦',
+            '[Section 1/7 — Personal Information]\nSelect or type your Priesthood / Service Title:'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: t(l, 'ምዕመን', 'Laity'), callback_data: 'reg_opt:serviceTitle:ምዕመን' },
+                { text: t(l, 'ዲያቆን', 'Deacon'), callback_data: 'reg_opt:serviceTitle:ዲያቆን' },
+              ],
+              [
+                { text: t(l, 'ቄስ', 'Priest'), callback_data: 'reg_opt:serviceTitle:ቄስ' },
+                { text: t(l, 'መሪጌታ', 'Merigeta'), callback_data: 'reg_opt:serviceTitle:መሪጌታ' },
+              ],
+              [{ text: t(l, '⏭️ ዝለል / የለም', '⏭️ Skip / None'), callback_data: 'reg_skip:2' }],
+            ],
+          },
         });
         break;
       case 3:
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(l, '3/10 — ጾታ ይምረጡ፦', '3/10 — Select Gender:'),
+          text: t(l, '[ክፍል 1/7 — የግል መረጃ]\nጾታ ይምረጡ፦', '[Section 1/7 — Personal Information]\nSelect Gender:'),
           reply_markup: {
             inline_keyboard: [
               [
@@ -432,14 +505,22 @@ export function startTelegramBot(): void {
       case 4:
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(l, '4/10 — ዕድሜዎን በቁጥር ያስገቡ (4–99)፦', '4/10 — Enter your Age (4–99):'),
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየትውልድ ቀንዎን ያስገቡ (ለምሳሌ 1998-05-12 ወይም 12/09/1990 ዓ.ም)፦',
+            '[Section 1/7 — Personal Information]\nEnter your Date of Birth (e.g., 1998-05-12 or Ethiopian date):'
+          ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
       case 5:
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(l, '5/10 — የትምህርት ደረጃዎን ያስገቡ (ለምሳሌ 8ኛ ክፍል፣ ዲግሪ)፦', '5/10 — Enter your Education Level:'),
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nዕድሜዎን በቁጥር ያስገቡ (4–99)፦',
+            '[Section 1/7 — Personal Information]\nEnter your current Age (4–99):'
+          ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
@@ -448,8 +529,130 @@ export function startTelegramBot(): void {
           chat_id: chatId,
           text: t(
             l,
-            '6/10 — የተረጋገጠ ስልክ ቁጥርዎን ከታች ያለውን ቁልፍ በመጫን ያጋሩ (በጽሑፍ መጻፍ አይቻልም)፦',
-            '6/10 — Tap the button below to share your verified Telegram phone number (typed numbers are not accepted):'
+            '[ክፍል 1/7 — የግል መረጃ]\nየትውልድ ቦታዎን ያስገቡ (ለምሳሌ ደሴ)፦',
+            '[Section 1/7 — Personal Information]\nEnter your Place of Birth (e.g., Dessie):'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 7:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየጋብቻ ሁኔታዎን ይምረጡ ወይም ይጻፉ፦',
+            '[Section 1/7 — Personal Information]\nSelect your Marital Status:'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: t(l, 'ያላገባ/ች', 'Single'), callback_data: 'reg_opt:maritalStatus:ያላገባ/ች' },
+                { text: t(l, 'ያገባ/ች', 'Married'), callback_data: 'reg_opt:maritalStatus:ያገባ/ች' },
+              ],
+              [{ text: t(l, 'ሌላ', 'Other'), callback_data: 'reg_opt:maritalStatus:ሌላ' }],
+            ],
+          },
+        });
+        break;
+      case 8:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየክርስትና ሥምዎን ያስገቡ፦',
+            '[Section 1/7 — Personal Information]\nEnter your Baptismal Name:'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 9:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየእናትዎን ሙሉ ስም ያስገቡ፦',
+            "[Section 1/7 — Personal Information]\nEnter your Mother's Name:"
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 10:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየንስሐ አባት ሥም ያስገቡ (አማራጭ)፦',
+            '[Section 1/7 — Personal Information]\nEnter your Confessor (Spiritual Father) Name (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(10, l) },
+        });
+        break;
+      case 11:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 1/7 — የግል መረጃ]\nየንስሐ አባት ስልክ ቁጥር ያስገቡ (አማራጭ)፦',
+            '[Section 1/7 — Personal Information]\nEnter your Confessor Phone Number (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(11, l) },
+        });
+        break;
+
+      // ---- Section 2: አድራሻና የመገኛ መረጃ (Address & Contact) ----
+      case 12:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nየሚኖሩበትን ከተማ ይምረጡ ወይም ይጻፉ፦',
+            '[Section 2/7 — Address & Contact]\nSelect or type your City:'
+          ),
+          reply_markup: {
+            inline_keyboard: [[{ text: t(l, 'ደሴ (Dessie)', 'Dessie (ደሴ)'), callback_data: 'reg_opt:city:ደሴ' }]],
+          },
+        });
+        break;
+      case 13:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nክፍለ ከተማ ያስገቡ (አማራጭ)፦',
+            '[Section 2/7 — Address & Contact]\nEnter your Sub-city (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(13, l) },
+        });
+        break;
+      case 14:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nቀበሌዎን ያስገቡ፦',
+            '[Section 2/7 — Address & Contact]\nEnter your Kebele:'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 15:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nሰፈርዎን ያስገቡ (አማራጭ)፦',
+            '[Section 2/7 — Address & Contact]\nEnter your Neighborhood / Sefer (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(15, l) },
+        });
+        break;
+      case 16:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nየተረጋገጠ ስልክ ቁጥርዎን ከታች ያለውን ቁልፍ በመጫን ያጋሩ (ግዴታ ነው፤ በጽሑፍ መጻፍ አይቻልም)፦',
+            '[Section 2/7 — Address & Contact]\nTap the button below to share your verified Telegram phone number (MANDATORY — typed numbers are not accepted):'
           ),
           reply_markup: {
             keyboard: [
@@ -461,42 +664,262 @@ export function startTelegramBot(): void {
           },
         });
         break;
-      case 7:
-        await bot.api.sendMessage({
-          chat_id: chatId,
-          text: t(l, '7/10 — የሚማሩበትን / የሚያገለግሉበትን ክፍል ይምረጡ፦', '7/10 — Choose your Department:'),
-          reply_markup: { inline_keyboard: departmentInlineKeyboard('reg_dept', l) },
-        });
-        break;
-      case 8:
+      case 17:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(
             l,
-            '8/10 — ሥራ / የሙያ ሁኔታ ያስገቡ (ለምሳሌ ተማሪ፣ መምህር፣ ነጋዴ)፦',
-            '8/10 — Enter your Occupation (e.g., Student, Teacher):'
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nኢሜል አድራሻዎን ያስገቡ (አማራጭ)፦',
+            '[Section 2/7 — Address & Contact]\nEnter your Email address (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(17, l) },
+        });
+        break;
+      case 18:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 2/7 — አድራሻና የመገኛ መረጃ]\nየቤት ቁጥርዎን ያስገቡ (አማራጭ)፦',
+            '[Section 2/7 — Address & Contact]\nEnter your House Number (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(18, l) },
+        });
+        break;
+
+      // ---- Section 3: የአደጋ ጊዜ ተጠሪ (Emergency Contact) ----
+      case 19:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 3/7 — የአደጋ ጊዜ ተጠሪ]\nየአደጋ ጊዜ ተጠሪ ሙሉ ሥም ያስገቡ፦',
+            '[Section 3/7 — Emergency Contact]\nEnter Emergency Contact Full Name:'
           ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
-      case 9:
+      case 20:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(
             l,
-            '9/10 — የአደጋ ጊዜ ተጠሪ ስም እና ስልክ ቁጥር ያስገቡ፦',
-            '9/10 — Enter Emergency Contact Name & Phone Number:'
+            '[ክፍል 3/7 — የአደጋ ጊዜ ተጠሪ]\nከተጠሪው ጋር ያለዎትን ዝምድና ይምረጡ ወይም ይጻፉ፦',
+            '[Section 3/7 — Emergency Contact]\nSelect or type their Relationship to you:'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: t(l, 'ወላጅ', 'Parent'), callback_data: 'reg_opt:emergencyContactRelation:ወላጅ' },
+                { text: t(l, 'ወንድም/እህት', 'Sibling'), callback_data: 'reg_opt:emergencyContactRelation:ወንድም/እህት' },
+              ],
+              [
+                { text: t(l, 'ባል/ሚስት', 'Spouse'), callback_data: 'reg_opt:emergencyContactRelation:ባል/ሚስት' },
+                { text: t(l, 'ዘመድ', 'Relative'), callback_data: 'reg_opt:emergencyContactRelation:ዘመድ' },
+              ],
+              [{ text: t(l, 'ጓደኛ', 'Friend'), callback_data: 'reg_opt:emergencyContactRelation:ጓደኛ' }],
+            ],
+          },
+        });
+        break;
+      case 21:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 3/7 — የአደጋ ጊዜ ተጠሪ]\nየአደጋ ጊዜ ተጠሪ ስልክ ቁጥር ያስገቡ፦',
+            '[Section 3/7 — Emergency Contact]\nEnter Emergency Contact Phone Number:'
           ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
         break;
-      case 10:
+
+      // ---- Section 4: የትምህርት እና የሙያ መረጃ (Education & Occupation) ----
+      case 22:
         await bot.api.sendMessage({
           chat_id: chatId,
           text: t(
             l,
-            '10/10 — የመታወቂያ ፎቶዎን ይላኩ (ግዴታ ነው፣ ከ5 MB ያልበለጠ JPG/PNG)፦',
-            '10/10 — Send your Student ID Photo (MANDATORY, <= 5 MB JPG/PNG):'
+            '[ክፍል 4/7 — የትምህርት እና የሙያ መረጃ]\nአሁን ያሉበትን የትምህርት ደረጃ ያስገቡ (ለምሳሌ 8ኛ ክፍል፣ ዲፕሎማ፣ ዲግሪ)፦',
+            '[Section 4/7 — Education & Occupation]\nEnter your Current Education Level (e.g., Grade 8, Diploma, Degree):'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 23:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 4/7 — የትምህርት እና የሙያ መረጃ]\nየትምህርት መስክዎን ያስገቡ (አማራጭ)፦',
+            '[Section 4/7 — Education & Occupation]\nEnter your Field of Study (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(23, l) },
+        });
+        break;
+      case 24:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 4/7 — የትምህርት እና የሙያ መረጃ]\nየሥራ ሁኔታዎን ይምረጡ ወይም ይጻፉ፦',
+            '[Section 4/7 — Education & Occupation]\nSelect or type your Employment Status / Occupation:'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: t(l, 'ተማሪ', 'Student'), callback_data: 'reg_opt:occupation:ተማሪ' },
+                { text: t(l, 'የመንግስት ሠራተኛ', 'Gov. Employee'), callback_data: 'reg_opt:occupation:የመንግስት ሠራተኛ' },
+              ],
+              [
+                { text: t(l, 'የግል ሥራ', 'Private'), callback_data: 'reg_opt:occupation:የግል ሥራ' },
+                { text: t(l, 'ሥራ ፈላጊ', 'Job Seeker'), callback_data: 'reg_opt:occupation:ሥራ ፈላጊ' },
+              ],
+            ],
+          },
+        });
+        break;
+      case 25:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 4/7 — የትምህርት እና የሙያ መረጃ]\nየተሰማሩበትን የሥራ ዘርፍ ያስገቡ (አማራጭ)፦',
+            '[Section 4/7 — Education & Occupation]\nEnter your Work Sector (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(25, l) },
+        });
+        break;
+
+      // ---- Section 5: መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ ----
+      case 26:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 5/7 — መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ]\nበመንፈሳዊ ትምህርት የደረሱበትን ደረጃ ያስገቡ (አማራጭ)፦',
+            '[Section 5/7 — Spiritual Life & Experience]\nEnter your Spiritual Education Level (optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(26, l) },
+        });
+        break;
+      case 27:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 5/7 — መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ]\nወደ ሰንበት ት/ቤት የገቡበትን ዘመን ያስገቡ (ለምሳሌ 2015 ዓ.ም)፦',
+            '[Section 5/7 — Spiritual Life & Experience]\nEnter the Year you Joined Sunday School (e.g., 2015 E.C.):'
+          ),
+          reply_markup: {
+            inline_keyboard: [[{ text: t(l, 'አዲስ አባል / 2019 ዓ.ም', 'New Member / 2019 E.C.'), callback_data: 'reg_opt:yearJoinedEc:2019 ዓ.ም (አዲስ)' }]],
+          },
+        });
+        break;
+      case 28:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 5/7 — መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ]\nበሌላ ሰንበት ት/ቤት አገልግለው ያውቃሉ?',
+            '[Section 5/7 — Spiritual Life & Experience]\nHave you served in another Sunday School before?'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: t(l, 'አዎ (Yes)', 'Yes (አዎ)'), callback_data: 'reg_served:yes' },
+                { text: t(l, 'የለም (No)', 'No (የለም)'), callback_data: 'reg_served:no' },
+              ],
+            ],
+          },
+        });
+        break;
+      case 29:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 5/7 — መንፈሳዊ ሕይወትና የሰንበት ት/ቤት ልምድ]\nአዎ ከሆነ የሰንበት ት/ቤቱን ሥምና የቆዩበትን ጊዜ ያስገቡ፦',
+            '[Section 5/7 — Spiritual Life & Experience]\nPlease enter the previous Sunday School name and how long you served there:'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+
+      // ---- Section 6: የክፍልና የአገልግሎት ምርጫ (Org Chart 7 Main -> 7 Sub) ----
+      case 30:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 6/7 — የክፍልና የአገልግሎት ምርጫ]\n1) ዋና ማስተባበሪያ ይምረጡ (7 ዋና ማስተባበሪያዎች፤ "▸" ያላቸው ንዑስ ክፍል አላቸው)፦',
+            '[Section 6/7 — Department & Service Selection]\n1) Choose a Main Coordinator (7 main units; items with "▸" have sub-departments):'
+          ),
+          reply_markup: { inline_keyboard: mainDepartmentInlineKeyboard('reg_main_dept', l) },
+        });
+        break;
+      case 31: {
+        const mainCode = String(session.data.mainDepartment || '');
+        const mainMeta = findMainDepartmentMeta(mainCode);
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            `[ክፍል 6/7 — የክፍልና የአገልግሎት ምርጫ]\n2) በ«${mainMeta?.nameAm || mainCode}» ሥር ያለውን ንዑስ ክፍል ይምረጡ፦`,
+            `[Section 6/7 — Department & Service Selection]\n2) Choose a Sub-Department under "${mainMeta?.nameEn || mainCode}":`
+          ),
+          reply_markup: {
+            inline_keyboard: subDepartmentInlineKeyboard(mainCode, 'reg_sub_dept', 'reg_back_main_dept', l),
+          },
+        });
+        break;
+      }
+      case 32:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 6/7 — የክፍልና የአገልግሎት ምርጫ]\nበሰንበት ት/ቤት ውስጥ መሳተፍ የሚፈልጉበትን ወይም ችሎታ ያለዎትን ያስገቡ (ለምሳሌ መዝሙር፣ ትምህርት፣ ኪነ ጥበብ፣ ሚዲያ — አማራጭ)፦',
+            '[Section 6/7 — Department & Service Selection]\nList any skills or areas you would like to participate in (e.g., choir, teaching, arts, media — optional):'
+          ),
+          reply_markup: { inline_keyboard: skipInlineKeyboard(32, l) },
+        });
+        break;
+
+      // ---- Section 7: የቃል ኪዳንና የዲስፕሊን ማእቀፍ + የመታወቂያ ፎቶ ----
+      case 33:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 7/7 — የቃል ኪዳንና የዲስፕሊን ማእቀፍ]\n\n"ይህ ክፍል አባል መሆን የሚፈልግ ሰው የሰንበት ት/ቤቱን ደንብ ማክበሩን የሚያረጋግጥበት ነው።"\n\nየሰንበት ት/ቤቱን ሕግና ሥርዓት ለማክበር ይስማማሉ?',
+            '[Section 7/7 — Covenant & Discipline Pledge]\n\n"This section confirms that anyone wishing to become a member agrees to respect the rules and discipline of Bete Abreham Sunday School."\n\nDo you agree to abide by the rules of the Sunday School?'
+          ),
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: t(l, '✅ አዎ፣ እስማማለሁ (I Agree)', '✅ Yes, I Agree'), callback_data: 'reg_pledge:agree' }],
+            ],
+          },
+        });
+        break;
+      case 34:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[ክፍል 7/7 — የአባሉ ፊርማ]\nቃል ኪዳኑን ለማረጋገጥ ሙሉ ሥምዎን እንደ ዲጂታል ፊርማ ይጻፉ፦',
+            '[Section 7/7 — Member Signature]\nType your full name as your digital signature confirming the pledge:'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(l),
+        });
+        break;
+      case 35:
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            l,
+            '[መጨረሻ — የመታወቂያ ፎቶ]\nየመታወቂያ ፎቶዎን ይላኩ (ግዴታ ነው፣ ከ5 MB ያልበለጠ JPG/PNG)፦',
+            '[Final Step — Member ID Photo]\nSend your Student ID Photo (MANDATORY, <= 5 MB JPG/PNG):'
           ),
           reply_markup: cancelOnlyReplyMarkup(l),
         });
@@ -539,13 +962,13 @@ export function startTelegramBot(): void {
 
     const student = matches[0];
     if (action === 'status') {
-      const dept = DEPARTMENTS.find((d) => d.code === student.department);
+      const deptLabel = formatDepartmentHierarchyLabel(student, lang);
       await bot.api.sendMessage({
         chat_id: chatId,
         text: t(
           lang,
-          `🔍 የምዝገባ ሁኔታ\nስም: ${student.fullName}\nመለያ ቁጥር: ${student.idNumber}\nክፍል: ${dept?.nameAm || student.department}\nሁኔታ: ${student.status.toUpperCase()}\nየለውጥ ጥያቄ: ${student.editStatus === 'pending' ? 'በመጠባበቅ ላይ (Pending)' : 'የለም'}`,
-          `🔍 Registration Status\nName: ${student.fullName}\nID Number: ${student.idNumber}\nDepartment: ${dept?.nameEn || student.department}\nStatus: ${student.status.toUpperCase()}\nEdit Request: ${student.editStatus === 'pending' ? 'Pending Approval' : 'None'}`
+          `🔍 የምዝገባ ሁኔታ\nስም: ${student.fullName}\nመለያ ቁጥር: ${student.idNumber}\nክፍል: ${deptLabel}\nሁኔታ: ${student.status.toUpperCase()}\nየለውጥ ጥያቄ: ${student.editStatus === 'pending' ? 'በመጠባበቅ ላይ (Pending)' : 'የለም'}`,
+          `🔍 Registration Status\nName: ${student.fullName}\nID Number: ${student.idNumber}\nDepartment: ${deptLabel}\nStatus: ${student.status.toUpperCase()}\nEdit Request: ${student.editStatus === 'pending' ? 'Pending Approval' : 'None'}`
         ),
         reply_markup: mainReplyMarkup(lang, isAdmin),
       });
@@ -682,7 +1105,7 @@ export function startTelegramBot(): void {
 
     const scheduleText = scheduleRows
       .map((sch) => {
-        const deptMeta = DEPARTMENTS.find((d) => d.code === sch.code);
+        const deptMeta = findDepartmentMeta(sch.code);
         const title = lang === 'am' ? deptMeta?.nameAm || sch.code : deptMeta?.nameEn || sch.code;
         const when = lang === 'am' ? sch.scheduleAm : sch.scheduleEn;
         const hall = lang === 'am' ? sch.hallAm : sch.hallEn;
@@ -903,6 +1326,80 @@ export function startTelegramBot(): void {
       return;
     }
 
+    if (data.startsWith('reg_skip:') && session.flow === 'register') {
+      const targetStep = Number.parseInt(data.split(':')[1] || '', 10);
+      if (targetStep !== session.step) return;
+      if (targetStep === 2) {
+        session.data.serviceTitle = '';
+        session.step = 3;
+      } else if (targetStep === 10) {
+        session.data.confessorName = '';
+        session.data.confessorPhone = '';
+        session.step = 12;
+      } else if (targetStep === 11) {
+        session.data.confessorPhone = '';
+        session.step = 12;
+      } else if (targetStep === 13) {
+        session.data.subCity = '';
+        session.step = 14;
+      } else if (targetStep === 15) {
+        session.data.neighborhood = '';
+        session.step = 16;
+      } else if (targetStep === 17) {
+        session.data.email = '';
+        session.step = 18;
+      } else if (targetStep === 18) {
+        session.data.houseNumber = '';
+        session.step = 19;
+      } else if (targetStep === 23) {
+        session.data.fieldOfStudy = '';
+        session.step = 24;
+      } else if (targetStep === 25) {
+        session.data.workSector = '';
+        session.step = 26;
+      } else if (targetStep === 26) {
+        session.data.spiritualEducationLevel = '';
+        session.step = 27;
+      } else if (targetStep === 32) {
+        session.data.preferredSkills = '';
+        session.step = 33;
+      } else {
+        return;
+      }
+      await saveBotSession(session);
+      await promptRegistrationStep(chatId, session);
+      return;
+    }
+
+    if (data.startsWith('reg_opt:') && session.flow === 'register') {
+      const [, fieldKey, ...rest] = data.split(':');
+      const val = rest.join(':');
+      if (fieldKey === 'serviceTitle' && session.step === 2) {
+        session.data.serviceTitle = val;
+        session.step = 3;
+      } else if (fieldKey === 'maritalStatus' && session.step === 7) {
+        session.data.maritalStatus = val;
+        session.step = 8;
+      } else if (fieldKey === 'city' && session.step === 12) {
+        session.data.city = val;
+        session.step = 13;
+      } else if (fieldKey === 'emergencyContactRelation' && session.step === 20) {
+        session.data.emergencyContactRelation = val;
+        session.step = 21;
+      } else if (fieldKey === 'occupation' && session.step === 24) {
+        session.data.occupation = val;
+        session.step = 25;
+      } else if (fieldKey === 'yearJoinedEc' && session.step === 27) {
+        session.data.yearJoinedEc = val;
+        session.step = 28;
+      } else {
+        return;
+      }
+      await saveBotSession(session);
+      await promptRegistrationStep(chatId, session);
+      return;
+    }
+
     if (data.startsWith('reg_gender:') && session.flow === 'register' && session.step === 3) {
       const gender = data.split(':')[1] === 'Female' ? 'Female' : 'Male';
       session.data.gender = gender;
@@ -912,11 +1409,73 @@ export function startTelegramBot(): void {
       return;
     }
 
-    if (data.startsWith('reg_dept:') && session.flow === 'register' && session.step === 7) {
-      const dept = data.split(':')[1] as DepartmentCode;
-      if (!VALID_DEPARTMENTS.includes(dept)) return;
-      session.data.department = dept;
-      session.step = 8;
+    if (data.startsWith('reg_served:') && session.flow === 'register' && session.step === 28) {
+      const ans = data.split(':')[1] === 'yes' ? 'yes' : 'no';
+      session.data.servedOtherSundaySchool = ans;
+      if (ans === 'yes') {
+        session.step = 29;
+      } else {
+        session.data.previousSundaySchoolInfo = '';
+        session.step = 30;
+      }
+      await saveBotSession(session);
+      await promptRegistrationStep(chatId, session);
+      return;
+    }
+
+    if (data.startsWith('reg_main_dept:') && session.flow === 'register' && session.step === 30) {
+      const mainCode = data.split(':')[1] as MainDepartmentCode;
+      const mainMeta = findMainDepartmentMeta(mainCode);
+      if (!mainMeta) return;
+      session.data.mainDepartment = mainMeta.code;
+      if (!mainMeta.hasSubGroups && mainMeta.directDepartmentCode) {
+        // Standalone main coordinator (PLN or MED) — no sub-group
+        session.data.department = mainMeta.directDepartmentCode;
+        delete session.data.subDepartment;
+        session.step = 32;
+        await saveBotSession(session);
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            session.lang,
+            `✅ የተመረጠው ክፍል፦ ${mainMeta.nameAm} (${mainMeta.directDepartmentCode})`,
+            `✅ Selected: ${mainMeta.nameEn} (${mainMeta.directDepartmentCode})`
+          ),
+        });
+        await promptRegistrationStep(chatId, session);
+      } else {
+        session.step = 31;
+        await saveBotSession(session);
+        await promptRegistrationStep(chatId, session);
+      }
+      return;
+    }
+
+    if (data === 'reg_back_main_dept' && session.flow === 'register' && session.step === 31) {
+      delete session.data.mainDepartment;
+      delete session.data.subDepartment;
+      session.step = 30;
+      await saveBotSession(session);
+      await promptRegistrationStep(chatId, session);
+      return;
+    }
+
+    if (data.startsWith('reg_sub_dept:') && session.flow === 'register' && session.step === 31) {
+      const subCode = data.split(':')[1] as DepartmentCode;
+      const allowedSubs = getSubDepartmentsForMain(String(session.data.mainDepartment || '')).map((d) => d.code);
+      if (!VALID_DEPARTMENTS.includes(subCode) || !allowedSubs.includes(subCode)) return;
+      session.data.subDepartment = subCode;
+      session.data.department = subCode;
+      session.step = 32;
+      await saveBotSession(session);
+      await promptRegistrationStep(chatId, session);
+      return;
+    }
+
+    if (data === 'reg_pledge:agree' && session.flow === 'register' && session.step === 33) {
+      session.data.pledgeAccepted = true;
+      session.data.pledgeSignedAt = new Date().toISOString();
+      session.step = 34;
       await saveBotSession(session);
       await promptRegistrationStep(chatId, session);
       return;
@@ -950,8 +1509,12 @@ export function startTelegramBot(): void {
       } else if (fieldKey === 'department') {
         await bot.api.sendMessage({
           chat_id: chatId,
-          text: t(session.lang, 'አዲሱን ክፍል ይምረጡ፦', 'Select new Department:'),
-          reply_markup: { inline_keyboard: departmentInlineKeyboard('edit_dept', session.lang) },
+          text: t(
+            session.lang,
+            'አዲሱን ዋና ማስተባበሪያ ይምረጡ ("▸" ያላቸው ንዑስ ክፍል አላቸው)፦',
+            'Select new Main Coordinator (items with "▸" have sub-departments):'
+          ),
+          reply_markup: { inline_keyboard: mainDepartmentInlineKeyboard('edit_main_dept', session.lang) },
         });
       } else if (fieldKey === 'phone') {
         await bot.api.sendMessage({
@@ -990,11 +1553,64 @@ export function startTelegramBot(): void {
       return;
     }
 
-    if (data.startsWith('edit_dept:') && session.flow === 'edit' && session.editStudentId) {
-      const dept = data.split(':')[1] as DepartmentCode;
-      if (!VALID_DEPARTMENTS.includes(dept)) return;
+    if (data.startsWith('edit_main_dept:') && session.flow === 'edit' && session.editStudentId) {
+      const mainCode = data.split(':')[1] as MainDepartmentCode;
+      const mainMeta = findMainDepartmentMeta(mainCode);
+      if (!mainMeta) return;
+      if (!mainMeta.hasSubGroups && mainMeta.directDepartmentCode) {
+        const isAdmin = await getIsAdmin(telegramId);
+        await queueStudentPendingEdit(
+          chatId,
+          session,
+          { mainDepartment: mainMeta.code, department: mainMeta.directDepartmentCode, subDepartment: undefined },
+          bot,
+          isAdmin
+        );
+        return;
+      }
+      session.data.editMainDepartment = mainMeta.code;
+      await saveBotSession(session);
+      await bot.api.sendMessage({
+        chat_id: chatId,
+        text: t(
+          session.lang,
+          `በ«${mainMeta.nameAm}» ሥር ያለውን ንዑስ ክፍል ይምረጡ፦`,
+          `Choose a Sub-Department under "${mainMeta.nameEn}":`
+        ),
+        reply_markup: {
+          inline_keyboard: subDepartmentInlineKeyboard(mainMeta.code, 'edit_sub_dept', 'edit_back_main_dept', session.lang),
+        },
+      });
+      return;
+    }
+
+    if (data === 'edit_back_main_dept' && session.flow === 'edit' && session.editStudentId) {
+      await bot.api.sendMessage({
+        chat_id: chatId,
+        text: t(
+          session.lang,
+          'አዲሱን ዋና ማስተባበሪያ ይምረጡ ("▸" ያላቸው ንዑስ ክፍል አላቸው)፦',
+          'Select new Main Coordinator (items with "▸" have sub-departments):'
+        ),
+        reply_markup: { inline_keyboard: mainDepartmentInlineKeyboard('edit_main_dept', session.lang) },
+      });
+      return;
+    }
+
+    if (data.startsWith('edit_sub_dept:') && session.flow === 'edit' && session.editStudentId) {
+      const subCode = data.split(':')[1] as DepartmentCode;
+      const mainCode = String(session.data.editMainDepartment || '') as MainDepartmentCode;
+      const allowedSubs = getSubDepartmentsForMain(mainCode).map((d) => d.code);
+      if (!VALID_DEPARTMENTS.includes(subCode) || (allowedSubs.length > 0 && !allowedSubs.includes(subCode))) return;
       const isAdmin = await getIsAdmin(telegramId);
-      await queueStudentPendingEdit(chatId, session, { department: dept }, bot, isAdmin);
+      await queueStudentPendingEdit(
+        chatId,
+        session,
+        { mainDepartment: mainCode || undefined, subDepartment: subCode, department: subCode },
+        bot,
+        isAdmin
+      );
+      return;
     }
     } catch (err) {
       console.error('[telegram] callback_query error:', (err as Error).message);
@@ -1086,7 +1702,7 @@ export function startTelegramBot(): void {
         return;
       }
 
-      if (session.flow === 'register' && session.step === 6) {
+      if (session.flow === 'register' && session.step === 16) {
         const existingPhoneMatches = await findStudentByVerifiedPhone(msg.contact.phone_number);
         if (existingPhoneMatches.length > 0) {
           await resetSessionToIdle(session);
@@ -1102,7 +1718,7 @@ export function startTelegramBot(): void {
           return;
         }
         session.data.phone = msg.contact.phone_number;
-        session.step = 7;
+        session.step = 17;
         await saveBotSession(session);
         await bot.api.sendMessage({
           chat_id: chatId,
@@ -1161,14 +1777,14 @@ export function startTelegramBot(): void {
       }
     }
 
-    // Active 10-Step Registration Wizard
+    // Active Full PDF Registration Wizard (7 Sections + Org Chart 7-Main / 7-Sub)
     if (session.flow === 'register') {
       switch (session.step) {
         case 1:
           if (text.length < 2) {
             await bot.api.sendMessage({
               chat_id: chatId,
-              text: t(session.lang, 'እባክዎ ትክክለኛ ስም ያስገቡ።', 'Please enter a valid full name.'),
+              text: t(session.lang, 'እባክዎ ትክክለኛ ሙሉ ስም ያስገቡ።', 'Please enter a valid full name.'),
               reply_markup: cancelOnlyReplyMarkup(session.lang),
             });
             return;
@@ -1179,15 +1795,11 @@ export function startTelegramBot(): void {
           await promptRegistrationStep(chatId, session);
           return;
         case 2:
-          if (text.length < 2) {
-            await bot.api.sendMessage({
-              chat_id: chatId,
-              text: t(session.lang, 'እባክዎ የክርስትና ስም ያስገቡ።', 'Please enter your baptismal name.'),
-              reply_markup: cancelOnlyReplyMarkup(session.lang),
-            });
+          if (text.length < 1) {
+            await promptRegistrationStep(chatId, session);
             return;
           }
-          session.data.baptismalName = text;
+          session.data.serviceTitle = text;
           session.step = 3;
           await saveBotSession(session);
           await promptRegistrationStep(chatId, session);
@@ -1196,6 +1808,27 @@ export function startTelegramBot(): void {
           await promptRegistrationStep(chatId, session);
           return;
         case 4: {
+          if (text.length < 4) {
+            await bot.api.sendMessage({
+              chat_id: chatId,
+              text: t(session.lang, 'እባክዎ ትክክለኛ የትውልድ ቀን ያስገቡ (ለምሳሌ 1998-05-12)።', 'Please enter a valid birth date (e.g., 1998-05-12).'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
+            });
+            return;
+          }
+          session.data.birthDate = text;
+          const derivedAge = deriveAgeFromBirthDate(text);
+          if (derivedAge) {
+            session.data.age = derivedAge;
+            session.step = 6;
+          } else {
+            session.step = 5;
+          }
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        }
+        case 5: {
           const age = Number.parseInt(text, 10);
           if (Number.isNaN(age) || age < 4 || age > 99) {
             await bot.api.sendMessage({
@@ -1206,19 +1839,99 @@ export function startTelegramBot(): void {
             return;
           }
           session.data.age = age;
-          session.step = 5;
-          await saveBotSession(session);
-          await promptRegistrationStep(chatId, session);
-          return;
-        }
-        case 5:
-          if (text.length < 2) return;
-          session.data.educationLevel = text;
           session.step = 6;
           await saveBotSession(session);
           await promptRegistrationStep(chatId, session);
           return;
+        }
         case 6:
+          if (text.length < 2) return;
+          session.data.birthPlace = text;
+          session.step = 7;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 7:
+          if (text.length < 2) {
+            await promptRegistrationStep(chatId, session);
+            return;
+          }
+          session.data.maritalStatus = text;
+          session.step = 8;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 8:
+          if (text.length < 2) {
+            await bot.api.sendMessage({
+              chat_id: chatId,
+              text: t(session.lang, 'እባክዎ የክርስትና ስም ያስገቡ።', 'Please enter your baptismal name.'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
+            });
+            return;
+          }
+          session.data.baptismalName = text;
+          session.step = 9;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 9:
+          if (text.length < 2) {
+            await bot.api.sendMessage({
+              chat_id: chatId,
+              text: t(session.lang, 'እባክዎ የእናትዎን ሙሉ ስም ያስገቡ።', "Please enter your mother's name."),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
+            });
+            return;
+          }
+          session.data.motherName = text;
+          session.step = 10;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 10:
+          if (text.length < 2) return;
+          session.data.confessorName = text;
+          session.step = 11;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 11:
+          if (text.length < 4) return;
+          session.data.confessorPhone = text;
+          session.step = 12;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 12:
+          if (text.length < 2) return;
+          session.data.city = text;
+          session.step = 13;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 13:
+          if (text.length < 1) return;
+          session.data.subCity = text;
+          session.step = 14;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 14:
+          if (text.length < 1) return;
+          session.data.kebele = text;
+          session.step = 15;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 15:
+          if (text.length < 1) return;
+          session.data.neighborhood = text;
+          session.step = 16;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 16:
           await bot.api.sendMessage({
             chat_id: chatId,
             text: t(
@@ -1228,24 +1941,140 @@ export function startTelegramBot(): void {
             ),
           });
           return;
-        case 7:
-          await promptRegistrationStep(chatId, session);
-          return;
-        case 8:
-          if (text.length < 2) return;
-          session.data.occupation = text;
-          session.step = 9;
-          await saveBotSession(session);
-          await promptRegistrationStep(chatId, session);
-          return;
-        case 9:
+        case 17:
           if (text.length < 3) return;
-          session.data.emergencyContact = text;
-          session.step = 10;
+          session.data.email = text;
+          session.step = 18;
           await saveBotSession(session);
           await promptRegistrationStep(chatId, session);
           return;
-        case 10: {
+        case 18:
+          if (text.length < 1) return;
+          session.data.houseNumber = text;
+          session.step = 19;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 19:
+          if (text.length < 2) return;
+          session.data.emergencyContactName = text;
+          session.step = 20;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 20:
+          if (text.length < 2) {
+            await promptRegistrationStep(chatId, session);
+            return;
+          }
+          session.data.emergencyContactRelation = text;
+          session.step = 21;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 21:
+          if (text.length < 6) {
+            await bot.api.sendMessage({
+              chat_id: chatId,
+              text: t(session.lang, 'እባክዎ ትክክለኛ ስልክ ቁጥር ያስገቡ።', 'Please enter a valid phone number.'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
+            });
+            return;
+          }
+          session.data.emergencyContactPhone = text;
+          session.data.emergencyContact = composeEmergencyContact(
+            String(session.data.emergencyContactName || ''),
+            String(session.data.emergencyContactRelation || ''),
+            text
+          );
+          session.step = 22;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 22:
+          if (text.length < 2) return;
+          session.data.educationLevel = text;
+          session.step = 23;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 23:
+          if (text.length < 2) return;
+          session.data.fieldOfStudy = text;
+          session.step = 24;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 24:
+          if (text.length < 2) {
+            await promptRegistrationStep(chatId, session);
+            return;
+          }
+          session.data.occupation = text;
+          session.step = 25;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 25:
+          if (text.length < 2) return;
+          session.data.workSector = text;
+          session.step = 26;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 26:
+          if (text.length < 2) return;
+          session.data.spiritualEducationLevel = text;
+          session.step = 27;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 27:
+          if (text.length < 2) return;
+          session.data.yearJoinedEc = text;
+          session.step = 28;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 28:
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 29:
+          if (text.length < 2) return;
+          session.data.previousSundaySchoolInfo = text;
+          session.step = 30;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 30:
+        case 31:
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 32:
+          if (text.length < 2) return;
+          session.data.preferredSkills = text;
+          session.step = 33;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 33:
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 34:
+          if (text.length < 2) {
+            await bot.api.sendMessage({
+              chat_id: chatId,
+              text: t(session.lang, 'እባክዎ ሙሉ ሥምዎን እንደ ፊርማ ያስገቡ።', 'Please type your full name as your signature.'),
+              reply_markup: cancelOnlyReplyMarkup(session.lang),
+            });
+            return;
+          }
+          session.data.memberSignature = text;
+          session.step = 35;
+          await saveBotSession(session);
+          await promptRegistrationStep(chatId, session);
+          return;
+        case 35: {
           const lockKey = String(chatId);
           if (inFlightRegistrations.has(lockKey)) {
             return;
@@ -1299,18 +2128,61 @@ export function startTelegramBot(): void {
             const draft = { ...session.data };
             await resetSessionToIdle(session);
 
+            const deptCode = (draft.department as DepartmentCode) || 'HR';
+            const mainDept = (draft.mainDepartment as MainDepartmentCode | undefined) || undefined;
+            const subDept = draft.subDepartment ? (draft.subDepartment as DepartmentCode) : undefined;
+            const resolvedEmergency = composeEmergencyContact(
+              String(draft.emergencyContactName || ''),
+              String(draft.emergencyContactRelation || ''),
+              String(draft.emergencyContactPhone || ''),
+              String(draft.emergencyContact || '')
+            );
+
             let created: StudentRecord;
             try {
               created = await createStudent({
                 fullName: String(draft.fullName),
+                serviceTitle: draft.serviceTitle ? String(draft.serviceTitle) : undefined,
                 baptismalName: String(draft.baptismalName),
                 gender: (draft.gender as 'Male' | 'Female') || 'Male',
+                birthDate: draft.birthDate ? String(draft.birthDate) : undefined,
                 age: Number(draft.age || 18),
-                educationLevel: String(draft.educationLevel),
+                birthPlace: draft.birthPlace ? String(draft.birthPlace) : undefined,
+                maritalStatus: draft.maritalStatus ? String(draft.maritalStatus) : undefined,
+                motherName: draft.motherName ? String(draft.motherName) : undefined,
+                confessorName: draft.confessorName ? String(draft.confessorName) : undefined,
+                confessorPhone: draft.confessorPhone ? String(draft.confessorPhone) : undefined,
+                city: draft.city ? String(draft.city) : undefined,
+                subCity: draft.subCity ? String(draft.subCity) : undefined,
+                kebele: draft.kebele ? String(draft.kebele) : undefined,
+                neighborhood: draft.neighborhood ? String(draft.neighborhood) : undefined,
                 phone: String(draft.phone),
-                department: (draft.department as DepartmentCode) || 'GEN',
+                email: draft.email ? String(draft.email) : undefined,
+                houseNumber: draft.houseNumber ? String(draft.houseNumber) : undefined,
+                emergencyContactName: draft.emergencyContactName ? String(draft.emergencyContactName) : undefined,
+                emergencyContactRelation: draft.emergencyContactRelation ? String(draft.emergencyContactRelation) : undefined,
+                emergencyContactPhone: draft.emergencyContactPhone ? String(draft.emergencyContactPhone) : undefined,
+                emergencyContact: resolvedEmergency,
+                educationLevel: String(draft.educationLevel),
+                fieldOfStudy: draft.fieldOfStudy ? String(draft.fieldOfStudy) : undefined,
                 occupation: String(draft.occupation),
-                emergencyContact: String(draft.emergencyContact),
+                workSector: draft.workSector ? String(draft.workSector) : undefined,
+                spiritualEducationLevel: draft.spiritualEducationLevel ? String(draft.spiritualEducationLevel) : undefined,
+                yearJoinedEc: draft.yearJoinedEc ? String(draft.yearJoinedEc) : undefined,
+                servedOtherSundaySchool:
+                  draft.servedOtherSundaySchool === 'yes' || draft.servedOtherSundaySchool === 'no'
+                    ? draft.servedOtherSundaySchool
+                    : undefined,
+                previousSundaySchoolInfo: draft.previousSundaySchoolInfo
+                  ? String(draft.previousSundaySchoolInfo)
+                  : undefined,
+                mainDepartment: mainDept,
+                subDepartment: subDept,
+                department: deptCode,
+                preferredSkills: draft.preferredSkills ? String(draft.preferredSkills) : undefined,
+                pledgeAccepted: Boolean(draft.pledgeAccepted),
+                memberSignature: draft.memberSignature ? String(draft.memberSignature) : undefined,
+                pledgeSignedAt: draft.pledgeSignedAt ? String(draft.pledgeSignedAt) : undefined,
                 photoDataUrl: photoRes.dataUrl,
                 telegramId,
                 telegramUsername: username,
@@ -1332,12 +2204,13 @@ export function startTelegramBot(): void {
               throw err;
             }
 
+            const deptSummary = formatDepartmentHierarchyLabel(created, session.lang);
             await bot.api.sendMessage({
               chat_id: chatId,
               text: t(
                 session.lang,
-                `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "👤 የኔ መታወቂያና QR" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
-                `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nStatus: Pending Admin Approval\nOnce approved, tap "👤 My ID Card & QR" below to receive your official card.`
+                `✅ የሰንበት ት/ቤት የውስጥ አባልነት ምዝገባዎ በተሳካ ሁኔታ ተልኳል!\nመለያ ቁጥር: ${created.idNumber}\nክፍል: ${deptSummary}\nሁኔታ: በመጠባበቅ ላይ (Pending Approval)\nአስተዳዳሪዎች ሲያጸድቁት ከታች ባለው "👤 የኔ መታወቂያና QR" ቁልፍ መታወቂያዎን ማውረድ ይችላሉ።`,
+                `✅ Sunday School member registration submitted!\nID Number: ${created.idNumber}\nDepartment: ${deptSummary}\nStatus: Pending Admin Approval\nOnce approved, tap "👤 My ID Card & QR" below to receive your official card.`
               ),
               reply_markup: mainReplyMarkup(session.lang, isAdmin),
             });
