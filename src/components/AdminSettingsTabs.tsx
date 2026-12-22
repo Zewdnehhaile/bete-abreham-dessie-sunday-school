@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { Check, Download, Eye, EyeOff, ImagePlus, Plus, Trash2, X, ZoomIn } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, CheckCircle2, Download, Eye, EyeOff, ImagePlus, Loader2, Plus, Send, Trash2, X, ZoomIn } from 'lucide-react';
 import {
   AdminRole,
   AdminUser,
   AlumniMemory,
+  ChannelIntegrationAdminView,
   DepartmentCode,
   DEPARTMENTS,
   Language,
@@ -53,6 +54,109 @@ export function AdminSettingsTabs({
   const [alumniNotice, setAlumniNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [staffCreateNotice, setStaffCreateNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [staffRowNotice, setStaffRowNotice] = useState<{ userId: string; ok: boolean; text: string } | null>(null);
+
+  // Official Telegram Channel & Bot Integration (Super Admin Only)
+  const [channelView, setChannelView] = useState<ChannelIntegrationAdminView | null>(null);
+  const [channelHandleInput, setChannelHandleInput] = useState('');
+  const [channelBotTokenInput, setChannelBotTokenInput] = useState('');
+  const [showChannelBotToken, setShowChannelBotToken] = useState(false);
+  const [savingChannel, setSavingChannel] = useState(false);
+  const [testingChannel, setTestingChannel] = useState(false);
+  const [channelNotice, setChannelNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<ChannelIntegrationAdminView>('/api/admin/channel/config')
+      .then((res) => {
+        if (!active) return;
+        setChannelView(res);
+        setChannelHandleInput(res.channelHandle || '');
+      })
+      .catch(() => {
+        // Ignore initial load error; notice displays on save/test
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveChannelConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingChannel(true);
+    setChannelNotice(null);
+    try {
+      const res = await apiFetch<ChannelIntegrationAdminView & { channelTitle?: string; verified?: boolean }>(
+        '/api/admin/channel/config',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            channelHandle: channelHandleInput.trim(),
+            botToken: channelBotTokenInput.trim() || undefined,
+          }),
+        }
+      );
+      setChannelView(res);
+      setChannelHandleInput(res.channelHandle || '');
+      setChannelBotTokenInput('');
+      await onRefreshAll();
+      const msg = `Connected & verified ${res.channelTitle || res.channelHandle}${
+        res.botUsername ? ` via @${res.botUsername}` : ''
+      }.`;
+      setChannelNotice({ ok: true, text: msg });
+      onStatusMessage(msg);
+    } catch (err) {
+      const msg = (err as Error).message;
+      setChannelNotice({ ok: false, text: msg });
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
+  const handleClearDedicatedToken = async () => {
+    setSavingChannel(true);
+    setChannelNotice(null);
+    try {
+      const res = await apiFetch<ChannelIntegrationAdminView>('/api/admin/channel/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          channelHandle: channelHandleInput.trim() || channelView?.channelHandle || '',
+          clearDedicatedToken: true,
+        }),
+      });
+      setChannelView(res);
+      setChannelBotTokenInput('');
+      await onRefreshAll();
+      setChannelNotice({
+        ok: true,
+        text: 'Dedicated token cleared. Using the default server bot token.',
+      });
+    } catch (err) {
+      setChannelNotice({ ok: false, text: (err as Error).message });
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
+  const handleTestChannelConnection = async () => {
+    setTestingChannel(true);
+    setChannelNotice(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; botUsername?: string; channelTitle?: string }>(
+        '/api/admin/channel/test',
+        { method: 'POST' }
+      );
+      setChannelNotice({
+        ok: true,
+        text: `Verified access to "${res.channelTitle || channelView?.channelHandle}"${
+          res.botUsername ? ` as @${res.botUsername}` : ''
+        }.`,
+      });
+    } catch (err) {
+      setChannelNotice({ ok: false, text: (err as Error).message });
+    } finally {
+      setTestingChannel(false);
+    }
+  };
 
   const toggleDeptSelection = (code: DepartmentCode) => {
     setNewDepts((prev) =>
@@ -792,6 +896,133 @@ export function AdminSettingsTabs({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* 4. Official Telegram Channel & Bot Integration (Super Admin Only) */}
+      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-4">
+        <div className="border-b border-[#DFD2BA] pb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-editorial text-xl font-bold text-[#3D2314] flex items-center gap-2">
+              <Send className="w-5 h-5 text-[#5C1616]" />
+              <span>{pickText(lang, 'የኦፊሴላዊ ቴሌግራም ቻናል እና ቦት ግንኙነት', 'Official Telegram Channel & Bot Integration')}</span>
+            </h3>
+            <p className="text-xs text-[#6D4422]">
+              {pickText(
+                lang,
+                'ይህ ክፍል ለSuper Admin ብቻ የሚታይ ነው። ቦቱን በቻናሉ ውስጥ Admin አድርገው ከጨመሩ በኋላ እዚህ ያገናኙት።',
+                'Visible to Super Admin only. Add your bot as an Admin in the official channel, then connect & verify it here. Regular admins will only see the posting screen.'
+              )}
+            </p>
+          </div>
+          {channelView?.configured ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+              <span>
+                {channelView.channelHandle}
+                {channelView.botUsername ? ` · @${channelView.botUsername}` : ''}
+              </span>
+            </span>
+          ) : (
+            <span className="px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+              Not connected yet
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={handleSaveChannelConfig} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              Official Channel @username or Chat ID *
+            </label>
+            <input
+              type="text"
+              required
+              value={channelHandleInput}
+              onChange={(e) => setChannelHandleInput(e.target.value)}
+              placeholder="@BeteAbrehamDessie or -1001234567890"
+              className="w-full px-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#3D2314] mb-1">
+              Dedicated Channel Bot Token (optional)
+            </label>
+            <div className="relative">
+              <input
+                type={showChannelBotToken ? 'text' : 'password'}
+                value={channelBotTokenInput}
+                onChange={(e) => setChannelBotTokenInput(e.target.value)}
+                placeholder={
+                  channelView?.hasDedicatedToken
+                    ? '•••••••• (saved — leave blank to keep)'
+                    : channelView?.hasSharedEnvToken
+                    ? 'Leave blank to use default server bot'
+                    : 'Paste @BotFather token'
+                }
+                autoComplete="new-password"
+                className="w-full pl-3 pr-9 py-2 text-xs font-mono-tabular rounded-lg border border-[#DFD2BA] bg-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowChannelBotToken((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6D4422] hover:text-[#5C1616] cursor-pointer"
+                aria-label={showChannelBotToken ? 'Hide token' : 'Show token'}
+              >
+                {showChannelBotToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#6D4422] mt-1">
+              Stored server-side only and never sent to regular admins.
+              {channelView?.botMode === 'dedicated' && ' Currently using a dedicated bot token.'}
+              {channelView?.botMode === 'shared' && ' Currently using the main server bot (TELEGRAM_BOT_TOKEN).'}
+            </p>
+          </div>
+
+          {channelNotice && (
+            <div
+              className={`md:col-span-2 p-3 rounded-lg text-xs border ${
+                channelNotice.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}
+            >
+              {channelNotice.text}
+            </div>
+          )}
+
+          <div className="md:col-span-2 flex flex-wrap items-center gap-2.5">
+            <button
+              type="submit"
+              disabled={savingChannel}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {savingChannel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              <span>{savingChannel ? 'Verifying...' : 'Save & Verify Channel'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTestChannelConnection}
+              disabled={testingChannel || !channelView?.configured}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#C5933A] bg-white hover:bg-[#F4ECE0] text-[#3D2314] rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {testingChannel && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Test Access</span>
+            </button>
+
+            {channelView?.hasDedicatedToken && channelView?.hasSharedEnvToken && (
+              <button
+                type="button"
+                onClick={handleClearDedicatedToken}
+                disabled={savingChannel}
+                className="px-3 py-2 text-xs border border-[#DFD2BA] text-[#6D4422] hover:bg-[#F2EADB] rounded-lg cursor-pointer"
+              >
+                Use Default Bot Instead
+              </button>
+            )}
+          </div>
+        </form>
       </div>
 
       {inspectedAlumni && inspectedAlumni.photoDataUrl && (

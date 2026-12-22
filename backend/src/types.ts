@@ -614,3 +614,40 @@ export interface BroadcastLog {
   sentBy: string;
   createdAt: string;
 }
+
+export type ChannelPostLanguage = 'am' | 'en' | 'both';
+
+export type ChannelPostCategory =
+  | 'sunday_lesson'
+  | 'feast_event'
+  | 'choir_mezmur'
+  | 'jubilee_update'
+  | 'general_notice';
+
+export interface ChannelIntegrationStatus {
+  configured: boolean;
+  channelHandle: string;
+  botMode: 'dedicated' | 'shared' | 'missing';
+  botUsername?: string;
+}
+
+export interface ChannelIntegrationAdminView extends ChannelIntegrationStatus {
+  hasDedicatedToken: boolean;
+  hasSharedEnvToken: boolean;
+  updatedAt?: string;
+}
+
+export interface ChannelPostRecord {
+  id: string;
+  channelHandle: string;
+  messageText: string;
+  category?: ChannelPostCategory;
+  language?: ChannelPostLanguage;
+  hasImage: boolean;
+  imageDataUrl?: string;
+  telegramMessageId?: number;
+  aiGenerated?: boolean;
+  postedBy: string;
+  createdAt: string;
+}
+

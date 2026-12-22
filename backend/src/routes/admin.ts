@@ -2,6 +2,8 @@ import { Router } from 'express';
 import {
   AdminRole,
   ALL_DEPARTMENT_CODES,
+  ChannelPostCategory,
+  ChannelPostLanguage,
   composeEmergencyContact,
   DepartmentCode,
   DEPARTMENTS,
@@ -21,11 +23,13 @@ import {
 } from '../middleware/auth.js';
 import {
   createBroadcastLog,
+  createChannelPost,
   createLesson,
   createStudent,
   deleteAdminUser,
   deleteAlumniMemory,
   deleteAttendance,
+  deleteChannelPost,
   deleteLesson,
   deleteStudent,
   deleteSupportTicket,
@@ -35,23 +39,35 @@ import {
   findStudentByIdNumber,
   getAdminById,
   getAttendanceById,
+  getChannelIntegrationConfig,
   getPublicSiteConfig,
   getStudentById,
   listAdminUsers,
   listAlumniMemories,
   listAttendance,
   listBroadcasts,
+  listChannelPosts,
   listLessons,
   listStudents,
   listSupportTickets,
   recordAttendance,
   saveAdminUser,
+  saveChannelIntegrationConfig,
   savePublicSiteConfig,
   StoredAdminUser,
   updateAlumniMemoryStatus,
   updateStudent,
   updateSupportTicket,
 } from '../services/datastore.js';
+import { generateChannelPost } from '../services/aiWriter.js';
+import {
+  getPublicChannelStatus,
+  getSuperAdminChannelView,
+  normalizeChannelHandle,
+  publishToOfficialChannel,
+  resolveChannelCredentials,
+  verifyChannelAccess,
+} from '../services/channelPublisher.js';
 import { generateStudentIdCardPng } from '../services/idCardGenerator.js';
 import { realtimeBus, RealtimeTopic } from '../services/realtimeBus.js';
 import { sendTelegramMessage } from '../services/telegramBot.js';
@@ -1152,4 +1168,211 @@ export async function handleTelegramProxySend(
   return { log, recipientCount: uniqueChatIds.length, sentCount, failedCount };
 }
 
+// ---------- Official Telegram Channel Publishing & AI Writer ----------
+const VALID_CHANNEL_LANGUAGES: ChannelPostLanguage[] = ['am', 'en', 'both'];
+const VALID_CHANNEL_CATEGORIES: ChannelPostCategory[] = [
+  'sunday_lesson',
+  'feast_event',
+  'choir_mezmur',
+  'jubilee_update',
+  'general_notice',
+];
+
+// Safe non-secret status visible to admin & super_admin (no botToken, no super_admin name)
+router.get('/channel/status', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const status = await getPublicChannelStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// List published official channel posts (admin & super_admin)
+router.get('/channel/posts', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const posts = await listChannelPosts();
+    res.json({ posts });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Remove a post entry from dashboard history (admin & super_admin)
+router.delete('/channel/posts/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const ok = await deleteChannelPost(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Channel post record not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Generate a ready-to-publish Amharic/English/Bilingual channel post via Gemini AI
+router.post('/channel/ai-write', requireAdminOrSuper, async (req, res) => {
+  try {
+    const { topic, language, category, includeEmojis, includeHashtags } = req.body || {};
+    if (typeof topic !== 'string' || !topic.trim()) {
+      res.status(400).json({ error: 'Please enter a topic or brief details for the AI Writer.' });
+      return;
+    }
+    const safeLang: ChannelPostLanguage = VALID_CHANNEL_LANGUAGES.includes(language) ? language : 'both';
+    const safeCategory: ChannelPostCategory = VALID_CHANNEL_CATEGORIES.includes(category)
+      ? category
+      : 'general_notice';
+
+    const generatedText = await generateChannelPost({
+      topic: topic.slice(0, 1500),
+      language: safeLang,
+      category: safeCategory,
+      includeEmojis: includeEmojis !== false,
+      includeHashtags: includeHashtags !== false,
+    });
+    res.json({ text: generatedText });
+  } catch (err) {
+    const msg = (err as Error).message || 'AI Writer request failed.';
+    const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+// Publish text and/or uploaded image directly to the official Telegram channel
+router.post('/channel/publish', requireAdminOrSuper, async (req, res) => {
+  try {
+    const { messageText, imageDataUrl, category, language, aiGenerated } = req.body || {};
+    const text = typeof messageText === 'string' ? messageText.trim() : '';
+    let validatedImage: string | undefined;
+
+    if (typeof imageDataUrl === 'string' && imageDataUrl.trim()) {
+      const check = validatePhotoDataUrl(imageDataUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.reason || 'Invalid image.' });
+        return;
+      }
+      validatedImage = check.value;
+    }
+
+    if (!text && !validatedImage) {
+      res.status(400).json({ error: 'Please enter post text or attach an image.' });
+      return;
+    }
+    if (text.length > 4000) {
+      res.status(400).json({ error: 'Message exceeds Telegram text limit (4000 characters).' });
+      return;
+    }
+
+    const published = await publishToOfficialChannel({
+      text,
+      imageDataUrl: validatedImage,
+    });
+
+    const record = await createChannelPost({
+      channelHandle: published.channelHandle,
+      messageText: text,
+      category: VALID_CHANNEL_CATEGORIES.includes(category) ? category : undefined,
+      language: VALID_CHANNEL_LANGUAGES.includes(language) ? language : undefined,
+      hasImage: Boolean(validatedImage),
+      imageDataUrl: validatedImage,
+      telegramMessageId: published.telegramMessageId,
+      aiGenerated: Boolean(aiGenerated),
+      postedBy: req.authUser!.fullName || req.authUser!.username,
+    });
+
+    res.status(201).json({ post: record });
+  } catch (err) {
+    const msg = (err as Error).message || 'Failed to publish to channel.';
+    const status = msg.includes('not configured') ? 400 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+// Super Admin ONLY: Read, update, and verify the official channel & bot integration
+router.get('/channel/config', requireSuperAdmin, async (_req, res) => {
+  try {
+    const view = await getSuperAdminChannelView();
+    res.json(view);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.put('/channel/config', requireSuperAdmin, async (req, res) => {
+  try {
+    const { channelHandle, botToken, clearDedicatedToken } = req.body || {};
+    const existing = await getChannelIntegrationConfig();
+    const normalizedHandle =
+      typeof channelHandle === 'string' ? normalizeChannelHandle(channelHandle) : '';
+
+    if (!normalizedHandle) {
+      res.status(400).json({ error: 'Please enter the official channel @username or numeric chat ID (-100...).' });
+      return;
+    }
+
+    let nextToken = existing?.botToken;
+    if (clearDedicatedToken === true) {
+      nextToken = undefined;
+    } else if (typeof botToken === 'string' && botToken.trim()) {
+      const trimmedToken = botToken.trim();
+      if (!/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(trimmedToken)) {
+        res.status(400).json({ error: 'Invalid Telegram bot token format.' });
+        return;
+      }
+      nextToken = trimmedToken;
+    }
+
+    const tokenToTest = nextToken || process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+    if (!tokenToTest) {
+      res.status(400).json({
+        error: 'Provide a dedicated bot token or configure TELEGRAM_BOT_TOKEN on the server.',
+      });
+      return;
+    }
+
+    const check = await verifyChannelAccess(tokenToTest, normalizedHandle);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error || 'Could not verify bot access to the channel.' });
+      return;
+    }
+
+    await saveChannelIntegrationConfig({
+      channelHandle: normalizedHandle,
+      ...(nextToken ? { botToken: nextToken } : {}),
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.authUser!.username,
+    });
+
+    const view = await getSuperAdminChannelView();
+    res.json({
+      ...view,
+      channelTitle: check.channelTitle,
+      verified: true,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/channel/test', requireSuperAdmin, async (_req, res) => {
+  try {
+    const creds = await resolveChannelCredentials();
+    if (!creds.channelHandle || !creds.botToken) {
+      res.status(400).json({ error: 'Channel handle and bot token must be configured first.' });
+      return;
+    }
+    const check = await verifyChannelAccess(creds.botToken, creds.channelHandle);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error || 'Channel verification failed.' });
+      return;
+    }
+    res.json({ ok: true, botUsername: check.botUsername, channelTitle: check.channelTitle });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
 export default router;
+

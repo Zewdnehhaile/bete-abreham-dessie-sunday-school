@@ -23,6 +23,7 @@ import {
   QrCode,
   Radio,
   RefreshCw,
+  Send,
   Settings,
   Trash2,
   Users,
@@ -35,6 +36,8 @@ import {
   AlumniMemory,
   AttendanceRecord,
   BroadcastLog,
+  ChannelIntegrationStatus,
+  ChannelPostRecord,
   DepartmentCode,
   DEPARTMENTS,
   findDepartmentMeta,
@@ -50,6 +53,7 @@ import {
   SupportTicket,
 } from '../../shared/types';
 import { AdminSettingsTabs } from '../components/AdminSettingsTabs';
+import { ChannelPublisherTab } from '../components/ChannelPublisherTab';
 import { DigitalIdCard } from '../components/DigitalIdCard';
 import { QrScanFeedback, QrScannerBox } from '../components/QrScannerBox';
 import {
@@ -109,7 +113,7 @@ export function AdminPortal() {
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
 
   // Login & Bootstrap form state
-  const [username, setUsername] = useState('Zewdneh');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [bootstrapTelegramId, setBootstrapTelegramId] = useState('');
@@ -123,6 +127,8 @@ export function AdminPortal() {
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [lessons, setLessons] = useState<LessonItem[]>([]);
+  const [channelStatus, setChannelStatus] = useState<ChannelIntegrationStatus | null>(null);
+  const [channelPosts, setChannelPosts] = useState<ChannelPostRecord[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastLog[]>([]);
   const [alumni, setAlumni] = useState<AlumniMemory[]>([]);
@@ -257,7 +263,13 @@ export function AdminPortal() {
       promises.push(
         apiFetch<{ broadcasts: BroadcastLog[] }>('/api/admin/broadcasts').then((r) =>
           setBroadcasts(r.broadcasts || [])
-        )
+        ),
+        apiFetch<ChannelIntegrationStatus>('/api/admin/channel/status')
+          .then(setChannelStatus)
+          .catch(() => setChannelStatus(null)),
+        apiFetch<{ posts: ChannelPostRecord[] }>('/api/admin/channel/posts')
+          .then((r) => setChannelPosts(r.posts || []))
+          .catch(() => setChannelPosts([]))
       );
     }
 
@@ -317,34 +329,88 @@ export function AdminPortal() {
     };
   }, [loadWorkspaceData]);
 
-  // Real-time instant sync (SSE stream + focus/visibility + fast 3s fallback refresh)
+  // Real-time instant sync via topic-scoped SSE (no 3s photo polling loop — saves Render bandwidth & Firestore reads)
+  const lastFocusSyncRef = useRef<number>(0);
   useEffect(() => {
     if (!user) return;
+    lastFocusSyncRef.current = Date.now();
+
+    const refreshTopic = (topic: string) => {
+      if (topic === 'students') {
+        void apiFetch<OverviewStats>('/api/admin/overview').then(setOverview).catch(() => undefined);
+        void apiFetch<{ students: StudentRecord[] }>('/api/admin/students')
+          .then((r) => {
+            const list = r.students || [];
+            setStudents(list);
+            const approvedOnly = list.filter((s) => s.status === 'approved');
+            setSelectedCardStudentId((prev) =>
+              prev && approvedOnly.some((s) => s.id === prev) ? prev : approvedOnly[0]?.id || ''
+            );
+          })
+          .catch(() => undefined);
+      } else if (topic === 'attendance') {
+        void apiFetch<OverviewStats>('/api/admin/overview').then(setOverview).catch(() => undefined);
+        void apiFetch<{ records: AttendanceRecord[] }>('/api/admin/attendance')
+          .then((r) => setAttendance(r.records || []))
+          .catch(() => undefined);
+      } else if (topic === 'tickets') {
+        void apiFetch<OverviewStats>('/api/admin/overview').then(setOverview).catch(() => undefined);
+        void apiFetch<{ tickets: SupportTicket[] }>('/api/admin/tickets')
+          .then((r) => setTickets(r.tickets || []))
+          .catch(() => undefined);
+      } else if (topic === 'lessons') {
+        void apiFetch<{ lessons: LessonItem[] }>('/api/admin/lessons')
+          .then((r) => setLessons(r.lessons || []))
+          .catch(() => undefined);
+      } else if (topic === 'broadcasts' && (user.role === 'admin' || user.role === 'super_admin')) {
+        void apiFetch<{ broadcasts: BroadcastLog[] }>('/api/admin/broadcasts')
+          .then((r) => setBroadcasts(r.broadcasts || []))
+          .catch(() => undefined);
+      } else if (topic === 'channel_posts' && (user.role === 'admin' || user.role === 'super_admin')) {
+        void apiFetch<ChannelIntegrationStatus>('/api/admin/channel/status')
+          .then(setChannelStatus)
+          .catch(() => undefined);
+        void apiFetch<{ posts: ChannelPostRecord[] }>('/api/admin/channel/posts')
+          .then((r) => setChannelPosts(r.posts || []))
+          .catch(() => undefined);
+      } else if (topic === 'alumni' && user.role === 'super_admin') {
+        void apiFetch<OverviewStats>('/api/admin/overview').then(setOverview).catch(() => undefined);
+        void apiFetch<{ memories: AlumniMemory[] }>('/api/admin/alumni')
+          .then((r) => setAlumni(r.memories || []))
+          .catch(() => undefined);
+      } else if (topic === 'config' && user.role === 'super_admin') {
+        void apiFetch<PublicSiteConfig>('/api/public/config')
+          .then(setSiteConfig)
+          .catch(() => undefined);
+      } else if (topic === 'users' && user.role === 'super_admin') {
+        void apiFetch<{ users: AdminUser[] }>('/api/admin/users')
+          .then((r) => setAdminUsers(r.users || []))
+          .catch(() => undefined);
+      }
+    };
+
     const unsubscribe = subscribeSse('/api/admin/stream', ({ topic }) => {
       if (topic !== 'connected') {
-        void loadWorkspaceData(user);
+        refreshTopic(topic);
       }
     });
 
     const onVisible = () => {
       if (document.visibilityState === 'visible' && !showEnrollModal) {
-        void loadWorkspaceData(user);
+        const now = Date.now();
+        if (now - lastFocusSyncRef.current >= 60_000) {
+          lastFocusSyncRef.current = now;
+          void loadWorkspaceData(user);
+        }
       }
     };
     window.addEventListener('focus', onVisible);
     document.addEventListener('visibilitychange', onVisible);
 
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !showEnrollModal) {
-        void loadWorkspaceData(user);
-      }
-    }, 3_000);
-
     return () => {
       unsubscribe();
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
-      window.clearInterval(interval);
     };
   }, [user, showEnrollModal, loadWorkspaceData]);
 
@@ -1241,7 +1307,7 @@ export function AdminPortal() {
               <p className="text-[11px] text-center text-[#6D4422]">
                 {pickText(
                   lang,
-                  'በSuper Admin አስቀድሞ የተመዘገበ የሰራተኛ Google ኢሜይል ብቻ መግባት ይችላል።',
+                  'በአስተዳዳሪ አስቀድሞ የተመዘገበ የሰራተኛ Google ኢሜይል ብቻ መግባት ይችላል።',
                   'Only pre-created staff accounts with a linked Google email can sign in.'
                 )}
               </p>
@@ -1257,7 +1323,13 @@ export function AdminPortal() {
     { id: 'members', labelAm: 'አባላት እና ማጽደቂያ', labelEn: 'Members & Approvals', icon: <Users className="w-4 h-4" />, visible: true },
     { id: 'idcards', labelAm: 'የመታወቂያ ስቱዲዮ', labelEn: 'ID Card Studio', icon: <CreditCard className="w-4 h-4" />, visible: true },
     { id: 'attendance', labelAm: 'የመገኘት መቃኛ', labelEn: 'Attendance Scanner', icon: <QrCode className="w-4 h-4" />, visible: true },
-    { id: 'lessons', labelAm: 'ትምህርቶች እና መርሐ ግብር', labelEn: 'Lessons & Schedules', icon: <BookOpen className="w-4 h-4" />, visible: true },
+    {
+      id: 'lessons',
+      labelAm: 'የቻናል ፖስት እና AI',
+      labelEn: 'Channel Posts & AI',
+      icon: <Send className="w-4 h-4" />,
+      visible: user.role === 'admin' || user.role === 'super_admin',
+    },
     { id: 'tickets', labelAm: 'ፈቃድ እና ጥያቄዎች', labelEn: 'Support & Leave Desk', icon: <MessageSquare className="w-4 h-4" />, visible: true },
     {
       id: 'broadcasts',
@@ -2671,98 +2743,15 @@ export function AdminPortal() {
             </div>
           )}
 
-          {/* LESSONS */}
-          {activeTab === 'lessons' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <form
-                onSubmit={handleCreateLesson}
-                className="lg:col-span-5 rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-5 space-y-3"
-              >
-                <h3 className="font-semibold text-sm text-[#3D2314]">Publish Department Lesson</h3>
-                <select
-                  value={lessonDept}
-                  onChange={(e) => setLessonDept(e.target.value as DepartmentCode)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                >
-                  {DEPARTMENTS.filter((d) => user.role !== 'teacher' || user.departments.includes(d.code)).map((d) => (
-                    <option key={d.code} value={d.code}>
-                      {d.code} · {d.nameEn}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={lessonTitleAm}
-                  onChange={(e) => setLessonTitleAm(e.target.value)}
-                  placeholder="Lesson Title (Amharic)"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                />
-                <input
-                  type="text"
-                  required
-                  value={lessonTitleEn}
-                  onChange={(e) => setLessonTitleEn(e.target.value)}
-                  placeholder="Lesson Title (English) *"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                />
-                <input
-                  type="text"
-                  value={lessonSummaryEn}
-                  onChange={(e) => setLessonSummaryEn(e.target.value)}
-                  placeholder="Summary / Key Scripture"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                />
-                <textarea
-                  rows={4}
-                  value={lessonContent}
-                  onChange={(e) => setLessonContent(e.target.value)}
-                  placeholder="Lesson notes or resource URL..."
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                />
-                <button
-                  type="submit"
-                  className="w-full py-2 text-xs font-semibold bg-[#5C1616] text-white rounded-lg cursor-pointer"
-                >
-                  Publish Lesson
-                </button>
-              </form>
-
-              <div className="lg:col-span-7 space-y-3">
-                {lessons.length === 0 ? (
-                  <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-8 text-center text-xs text-[#6D4422]">
-                    No department lessons published yet.
-                  </div>
-                ) : (
-                  lessons.map((l) => (
-                    <div
-                      key={l.id}
-                      className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 flex items-start justify-between gap-4"
-                    >
-                      <div className="space-y-1">
-                        <div className="text-xs font-mono-tabular font-semibold text-[#5C1616]">
-                          {l.department} · {l.createdBy}
-                        </div>
-                        <h4 className="font-semibold text-sm text-[#3D2314]">
-                          {l.titleAm} / {l.titleEn}
-                        </h4>
-                        <p className="text-xs text-[#6D4422]">{l.summaryEn}</p>
-                        <p className="text-xs text-[#3D2314] whitespace-pre-wrap">{l.contentUrlOrBody}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/admin/lessons/${l.id}`, { method: 'DELETE' });
-                          if (user) await loadWorkspaceData(user);
-                        }}
-                        className="p-1.5 text-[#5C1616] hover:bg-[#5C1616]/10 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+          {/* OFFICIAL CHANNEL PUBLISHER & AI WRITER */}
+          {activeTab === 'lessons' && (user.role === 'admin' || user.role === 'super_admin') && (
+            <ChannelPublisherTab
+              lang={lang}
+              channelStatus={channelStatus}
+              channelPosts={channelPosts}
+              onRefresh={() => loadWorkspaceData(user)}
+              onStatusMessage={setStatusBanner}
+            />
           )}
 
           {/* SUPPORT & LEAVE DESK */}

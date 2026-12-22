@@ -5,6 +5,7 @@ import {
   AlumniMemory,
   AttendanceRecord,
   BroadcastLog,
+  ChannelPostRecord,
   DepartmentCode,
   LessonItem,
   PublicSiteConfig,
@@ -70,9 +71,18 @@ const memoryStore = {
   supportTickets: new Map<string, SupportTicket>(),
   adminUsers: new Map<string, StoredAdminUser>(),
   broadcasts: new Map<string, BroadcastLog>(),
+  channelPosts: new Map<string, ChannelPostRecord>(),
+  channelConfig: null as ChannelIntegrationStored | null,
   botSessions: new Map<string, BotWizardSession>(),
   portalCodes: new Map<string, PortalVerificationCode>(),
 };
+
+export interface ChannelIntegrationStored {
+  channelHandle: string;
+  botToken?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
 
 function initFirestoreIfConfigured(): Firestore | null {
   if (firestoreAttempted) return firestoreDb;
@@ -840,3 +850,78 @@ export async function consumePortalCode(code: string): Promise<PortalVerificatio
   if (!entry || entry.expiresAt < Date.now()) return null;
   return entry;
 }
+
+// ---------- Official Telegram Channel Integration (Server-Only Secret Storage) ----------
+export async function getChannelIntegrationConfig(): Promise<ChannelIntegrationStored | null> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('private_config').doc('telegram_channel').get();
+    if (!snap.exists) return null;
+    return snap.data() as ChannelIntegrationStored;
+  }
+  return memoryStore.channelConfig;
+}
+
+export async function saveChannelIntegrationConfig(
+  cfg: ChannelIntegrationStored
+): Promise<ChannelIntegrationStored> {
+  const clean = stripUndefinedDeep(cfg);
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('private_config').doc('telegram_channel').set(clean, { merge: false });
+    realtimeBus.publish('channel_posts');
+    return clean;
+  }
+  memoryStore.channelConfig = clean;
+  realtimeBus.publish('channel_posts');
+  return clean;
+}
+
+// ---------- Official Telegram Channel Posts History ----------
+export async function listChannelPosts(): Promise<ChannelPostRecord[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('channel_posts').get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChannelPostRecord, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  return Array.from(memoryStore.channelPosts.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export async function createChannelPost(
+  input: Omit<ChannelPostRecord, 'id' | 'createdAt'>
+): Promise<ChannelPostRecord> {
+  const id = `chp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: ChannelPostRecord = stripUndefinedDeep({
+    ...input,
+    id,
+    createdAt: new Date().toISOString(),
+  });
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('channel_posts').doc(id).set(record);
+    realtimeBus.publish('channel_posts');
+    return record;
+  }
+  memoryStore.channelPosts.set(id, record);
+  realtimeBus.publish('channel_posts');
+  return record;
+}
+
+export async function deleteChannelPost(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('channel_posts').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    realtimeBus.publish('channel_posts');
+    return true;
+  }
+  const ok = memoryStore.channelPosts.delete(id);
+  if (ok) realtimeBus.publish('channel_posts');
+  return ok;
+}
+

@@ -25,11 +25,18 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
     headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
   }
 
-  const res = await fetch(buildApiUrl(path), {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl(path), {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new Error(
+      'Unable to reach the server. The backend service may be offline, suspended, or waking up — please try again shortly.'
+    );
+  }
 
   const contentType = res.headers.get('content-type') || '';
   if (!res.ok) {

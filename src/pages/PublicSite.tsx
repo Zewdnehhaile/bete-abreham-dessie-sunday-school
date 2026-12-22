@@ -24,7 +24,9 @@ import {
   Language,
   PublicSiteConfig,
 } from '../../shared/types';
+import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { apiFetch, compressImageFileToDataUrl, subscribeSse } from '../lib/api';
+import { clientDb } from '../lib/firebase';
 import { COPY, pickText } from '../lib/i18n';
 import { HaregDivider } from '../components/EthiopianBorder';
 import { JubileeMedallion3D } from '../components/JubileeMedallion3D';
@@ -89,8 +91,26 @@ export function PublicSite() {
 
   useEffect(() => {
     let mounted = true;
+    let lastRefresh = Date.now();
 
-    const loadPublicConfig = () => {
+    const loadPublicConfig = async () => {
+      try {
+        const snap = await getDoc(doc(clientDb, 'public_config', 'site_settings'));
+        if (snap.exists() && mounted) {
+          const data = snap.data() as Partial<PublicSiteConfig>;
+          setConfig((prev) => ({
+            ...prev,
+            ...data,
+            departmentSchedules:
+              Array.isArray(data.departmentSchedules) && data.departmentSchedules.length > 0
+                ? data.departmentSchedules
+                : prev.departmentSchedules,
+          }));
+          return;
+        }
+      } catch {
+        // Fallback to backend API if Firestore client read fails
+      }
       apiFetch<PublicSiteConfig>('/api/public/config')
         .then((data) => {
           if (mounted && data) setConfig(data);
@@ -98,7 +118,21 @@ export function PublicSite() {
         .catch(() => undefined);
     };
 
-    const loadApprovedMemories = () => {
+    const loadApprovedMemories = async () => {
+      try {
+        const q = query(collection(clientDb, 'alumni_memories'), where('status', '==', 'approved'));
+        const snap = await getDocs(q);
+        if (mounted) {
+          const rows = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<AlumniMemory, 'id'>) }))
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setMemories(rows);
+          setLoadingMemories(false);
+          return;
+        }
+      } catch {
+        // Fallback to backend API if Firestore client read fails
+      }
       apiFetch<{ memories: AlumniMemory[] }>('/api/public/alumni')
         .then((data) => {
           if (mounted) setMemories(data.memories || []);
@@ -109,18 +143,19 @@ export function PublicSite() {
         });
     };
 
-    loadPublicConfig();
-    loadApprovedMemories();
+    void loadPublicConfig();
+    void loadApprovedMemories();
 
     const unsubscribe = subscribeSse('/api/public/stream', ({ topic }) => {
-      if (topic === 'config') loadPublicConfig();
-      if (topic === 'alumni') loadApprovedMemories();
+      if (topic === 'config') void loadPublicConfig();
+      if (topic === 'alumni') void loadApprovedMemories();
     });
 
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        loadPublicConfig();
-        loadApprovedMemories();
+      if (document.visibilityState === 'visible' && Date.now() - lastRefresh >= 120_000) {
+        lastRefresh = Date.now();
+        void loadPublicConfig();
+        void loadApprovedMemories();
       }
     };
     window.addEventListener('focus', onVisible);
