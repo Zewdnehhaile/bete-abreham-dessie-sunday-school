@@ -20,9 +20,9 @@ export const COPY = {
   },
   nav: {
     about: { am: 'ስለ እኛ', en: 'About' },
-    ministries: { am: 'ክፍሎች', en: 'Ministries' },
+    cathedral: { am: 'የካቴድራሉ ገጽታ', en: 'Cathedral' },
     gallery: { am: 'ጋለሪ', en: 'Gallery' },
-    schedule: { am: 'መርሐ ግብር', en: 'Schedule' },
+    alumni: { am: 'ማስታወሻ', en: 'Alumni' },
     contact: { am: 'አድራሻ', en: 'Contact' },
   },
 };

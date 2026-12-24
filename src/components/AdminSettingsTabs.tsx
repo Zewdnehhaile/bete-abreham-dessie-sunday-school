@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Download, Eye, EyeOff, ImagePlus, Loader2, Plus, Send, Trash2, X, ZoomIn } from 'lucide-react';
+import { Camera, Check, CheckCircle2, Download, Eye, EyeOff, Globe, ImagePlus, Loader2, MessageSquareHeart, Plus, Send, Trash2, Users, X, ZoomIn } from 'lucide-react';
 import {
   AdminRole,
   AdminUser,
@@ -33,9 +33,11 @@ export function AdminSettingsTabs({
   onRefreshAll,
   onStatusMessage,
 }: AdminSettingsTabsProps) {
+  const [activeSection, setActiveSection] = useState<'website' | 'alumni' | 'staff' | 'channel' | 'gallery'>('website');
   const [draft, setDraft] = useState<PublicSiteConfig>(config);
   const [savingConfig, setSavingConfig] = useState(false);
   const [inspectedAlumni, setInspectedAlumni] = useState<AlumniMemory | null>(null);
+  const pendingAlumniCount = alumni.filter((m) => m.status === 'pending').length;
 
   // New Admin/Teacher form
   const [newUsername, setNewUsername] = useState('');
@@ -400,9 +402,54 @@ export function AdminSettingsTabs({
     }
   };
 
+  const sectionTabs: Array<{
+    id: 'website' | 'alumni' | 'staff' | 'channel' | 'gallery';
+    labelAm: string;
+    labelEn: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    { id: 'website', labelAm: 'ድረ-ገጽ እና ኢዮቤልዩ', labelEn: 'Website & Jubilee', icon: <Globe className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'gallery', labelAm: 'ፎቶ ጋለሪ', labelEn: 'Photo Gallery', icon: <Camera className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'alumni', labelAm: 'የቀድሞ ተማሪዎች', labelEn: 'Alumni Wall', icon: <MessageSquareHeart className="w-3.5 h-3.5 shrink-0" />, badge: pendingAlumniCount > 0 ? pendingAlumniCount : undefined },
+    { id: 'staff', labelAm: 'አስተዳዳሪዎች እና መምህራን', labelEn: 'Admins & Teachers', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'channel', labelAm: 'ቴሌግራም ቻናል', labelEn: 'Telegram Channel', icon: <Send className="w-3.5 h-3.5 shrink-0" /> },
+  ];
+
   return (
-    <div className="space-y-10">
+    <div className="space-y-6">
+      {/* Dedicated Inner Navigation Bar for Jubilee & Admins ONLY */}
+      <nav
+        aria-label="Jubilee and Admins sections"
+        className="sticky top-14 z-20 -mx-1 px-1 border-b border-[#DFD2BA] bg-[#FAF6EE]/95 backdrop-blur-sm flex items-center gap-1 overflow-x-auto"
+      >
+        {sectionTabs.map((tab) => {
+          const isActive = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSection(tab.id)}
+              className={`relative inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                isActive
+                  ? 'border-[#5C1616] text-[#5C1616]'
+                  : 'border-transparent text-[#6D4422] hover:text-[#3D2314] hover:border-[#C5933A]/60'
+              }`}
+            >
+              {tab.icon}
+              <span>{pickText(lang, tab.labelAm, tab.labelEn)}</span>
+              {tab.badge && tab.badge > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white leading-none">
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
       {/* 1. Website, Jubilee & Contact Settings */}
+      {activeSection === 'website' && (
       <form
         onSubmit={handleSaveSiteConfig}
         className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-6"
@@ -590,8 +637,10 @@ export function AdminSettingsTabs({
           </div>
         </div>
       </form>
+      )}
 
       {/* 2. Alumni Memory Wall Moderation & CSV Export */}
+      {activeSection === 'alumni' && (
       <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD2BA] pb-4">
           <div>
@@ -713,8 +762,10 @@ export function AdminSettingsTabs({
           </div>
         )}
       </div>
+      )}
 
       {/* 3. Admin & Teacher Account Management (Zewdneh Only) */}
+      {activeSection === 'staff' && (
       <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-6">
         <div className="border-b border-[#DFD2BA] pb-3">
           <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
@@ -964,8 +1015,10 @@ export function AdminSettingsTabs({
           </table>
         </div>
       </div>
+      )}
 
       {/* 4. Official Telegram Channel & Bot Integration (Super Admin Only) */}
+      {activeSection === 'channel' && (
       <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-4">
         <div className="border-b border-[#DFD2BA] pb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -1091,8 +1144,10 @@ export function AdminSettingsTabs({
           </div>
         </form>
       </div>
+      )}
 
       {/* Official Parish Photo Gallery Manager */}
+      {activeSection === 'gallery' && (
       <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-5">
         <div className="border-b border-[#DFD2BA] pb-3">
           <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
@@ -1232,6 +1287,7 @@ export function AdminSettingsTabs({
           </div>
         )}
       </div>
+      )}
 
       {inspectedAlumni && inspectedAlumni.photoDataUrl && (
         <div

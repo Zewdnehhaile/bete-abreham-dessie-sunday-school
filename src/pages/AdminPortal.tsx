@@ -1721,40 +1721,6 @@ export function AdminPortal() {
           </div>
         </header>
 
-        {/* Sticky Inner Navigation Bar for quick tab switching */}
-        <nav
-          aria-label="Admin workspace sections"
-          className="sticky top-14 z-20 px-4 lg:px-6 border-b border-[#DFD2BA] bg-[#F4ECE0]/95 backdrop-blur-sm flex items-center gap-1 overflow-x-auto"
-        >
-          {visibleNavItems.map((item) => {
-            const isActive = activeTab === item.id;
-            const badgeCount = getTabBadgeCount(item.id);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setShowBellMenu(false);
-                }}
-                className={`relative inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
-                  isActive
-                    ? 'border-[#5C1616] text-[#5C1616]'
-                    : 'border-transparent text-[#6D4422] hover:text-[#3D2314] hover:border-[#C5933A]/60'
-                }`}
-              >
-                {item.icon}
-                <span>{pickText(lang, item.shortAm, item.shortEn)}</span>
-                {badgeCount > 0 && (
-                  <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white leading-none">
-                    {badgeCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
         {statusBanner && (
           <div className="mx-4 lg:mx-6 mt-4 px-4 py-2.5 rounded-lg border border-[#C5933A] bg-[#F4ECE0] text-xs text-[#3D2314] flex items-center justify-between gap-4">
             <span>{statusBanner}</span>

@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   BookOpen,
-  Calendar,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -14,9 +13,13 @@ import {
   MapPin,
   Menu,
   Music,
+  Pause,
   Phone,
+  Play,
   Send,
   Users,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
 } from 'lucide-react';
@@ -28,10 +31,7 @@ import {
   findDepartmentMeta,
   GalleryCategory,
   GalleryItem,
-  getSubDepartmentsForMain,
   Language,
-  MAIN_DEPARTMENTS,
-  MainDepartmentCode,
   PublicSiteConfig,
 } from '../../shared/types';
 import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
@@ -41,10 +41,8 @@ import { COPY, pickText } from '../lib/i18n';
 import { HaregDivider } from '../components/EthiopianBorder';
 import { JubileeMedallion3D } from '../components/JubileeMedallion3D';
 import cathedralRealExterior from '../assets/images/dessie_debre_betel_exterior.jpg';
-import galleryChoirImg from '../assets/images/gallery_choir_mezmur_1798107492097.jpg';
-import galleryAbnetImg from '../assets/images/gallery_abnet_study_1798107492684.jpg';
-import galleryLiturgyImg from '../assets/images/gallery_liturgy_heritage_1798107494272.jpg';
-import galleryFellowshipImg from '../assets/images/gallery_youth_fellowship_1798107492274.jpg';
+
+const CATHEDRAL_VIDEO_ID = 'CxcfmkU7jXs';
 
 const FALLBACK_CONFIG: PublicSiteConfig = {
   jubileeTargetIso: '2027-09-12T08:00:00+03:00',
@@ -128,10 +126,14 @@ export function PublicSite() {
   const [loadingMemories, setLoadingMemories] = useState(true);
 
   // Filters
-  const [selectedMainDept, setSelectedMainDept] = useState<MainDepartmentCode | 'ALL'>('ALL');
   const [galleryFilter, setGalleryFilter] = useState<GalleryCategory | 'all' | 'alumni'>('all');
   const [eraFilter, setEraFilter] = useState<string>('ALL');
   const [photosOnly, setPhotosOnly] = useState(false);
+
+  // Framed real cathedral video controls (postMessage only, never opens YouTube)
+  const videoFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const [videoMuted, setVideoMuted] = useState(true);
+  const [videoPaused, setVideoPaused] = useState(false);
 
   // Lightbox (shared cleanly for Gallery & Alumni photo previews)
   const [lightboxList, setLightboxList] = useState<DisplayGalleryPhoto[]>([]);
@@ -140,7 +142,6 @@ export function PublicSite() {
   // Interactive views
   const [activeMilestoneIdx, setActiveMilestoneIdx] = useState(0);
   const [showRsvpForm, setShowRsvpForm] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Alumni submission form state
   const [fullName, setFullName] = useState('');
@@ -156,10 +157,24 @@ export function PublicSite() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const sendVideoCommand = (func: string) => {
+    videoFrameRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: 'command', func, args: [] }),
+      'https://www.youtube-nocookie.com'
+    );
+  };
+
+  const toggleVideoMute = () => {
+    const next = !videoMuted;
+    setVideoMuted(next);
+    sendVideoCommand(next ? 'mute' : 'unMute');
+  };
+
+  const toggleVideoPlay = () => {
+    const next = !videoPaused;
+    setVideoPaused(next);
+    sendVideoCommand(next ? 'pauseVideo' : 'playVideo');
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -264,18 +279,7 @@ export function PublicSite() {
     };
   }, []);
 
-  const countdown = useMemo(() => {
-    const targetMs = new Date(config.jubileeTargetIso).getTime();
-    const diff = Math.max(0, (Number.isNaN(targetMs) ? nowMs : targetMs) - nowMs);
-    return {
-      days: Math.floor(diff / 86_400_000),
-      hours: Math.floor((diff % 86_400_000) / 3_600_000),
-      minutes: Math.floor((diff % 3_600_000) / 60_000),
-      seconds: Math.floor((diff % 60_000) / 1000),
-    };
-  }, [config.jubileeTargetIso, nowMs]);
-
-  // Combined photo gallery: admin-uploaded official photos + curated cathedral/parish scenes + approved alumni photos
+  // Real parish photo gallery only (no AI-generated placeholder imagery)
   const curatedParishPhotos: DisplayGalleryPhoto[] = useMemo(
     () => [
       {
@@ -283,46 +287,10 @@ export function PublicSite() {
         src: config.churchPhotoDataUrl || cathedralRealExterior,
         titleAm: 'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል',
         titleEn: 'Dessie Debre Betel Holy Trinity & St. Gabriel Cathedral',
-        captionAm: 'የቤተ አብርሃም ሰንበት ት/ቤት መንፈሳዊ ቤት እና የአገልግሎት ማዕከል።',
-        captionEn: 'The spiritual home of Bete Abreham Sunday School in South Wollo Diocese.',
+        captionAm: 'የቤተ አብርሃም ሰንበት ት/ቤት እውነተኛ መንፈሳዊ ቤት እና የአገልግሎት ማዕከል።',
+        captionEn: 'Authentic exterior photograph of Dessie Debre Betel Cathedral, home of Bete Abreham Sunday School.',
         category: 'heritage',
         dateLabel: '1969 E.C. – Present',
-      },
-      {
-        id: 'parish-liturgy',
-        src: galleryLiturgyImg,
-        titleAm: 'የቅዳሴና የመቅደስ ሥርዓት',
-        titleEn: 'Sanctuary & Liturgical Heritage',
-        captionAm: 'በሰንበትና በበዓላት የሚከናወነው የቅድስት ቤተ ክርስቲያን ሥርዓተ አምልኮና የመስቀል ክብር።',
-        captionEn: 'Reverent Ethiopian Orthodox Tewahedo liturgical worship and sacred tradition.',
-        category: 'liturgy',
-      },
-      {
-        id: 'parish-choir',
-        src: galleryChoirImg,
-        titleAm: 'የቅዱስ ያሬድ መዝሙርና ዜማ አገልግሎት',
-        titleEn: 'St. Yared Youth Choir & Mezmur',
-        captionAm: 'ወጣቶች በከበሮና በጸናጽል እያጀቡ የሚያቀርቡት የሰንበት መዝሙር አገልግሎት።',
-        captionEn: 'Youth choir offering traditional Orthodox mezmur hymns with kebero and tsenatsil.',
-        category: 'liturgy',
-      },
-      {
-        id: 'parish-abnet',
-        src: galleryAbnetImg,
-        titleAm: 'የመጽሐፍ ቅዱስና የአብነት ትምህርት',
-        titleEn: 'Scripture & Classical Abnet Classes',
-        captionAm: 'ተማሪዎች በመምህራን እየተመሩ የግዕዝና የአማርኛ መንፈሳዊ ትምህርት ሲከታተሉ።',
-        captionEn: 'Weekly catechesis and classical Ge’ez scripture instruction led by parish teachers.',
-        category: 'education',
-      },
-      {
-        id: 'parish-fellowship',
-        src: galleryFellowshipImg,
-        titleAm: 'የሰንበት ማኅበራዊ ሕይወትና ቤተሰብ',
-        titleEn: 'Sunday Fellowship & Community Courtyard',
-        captionAm: 'ከቅዳሴ በኋላ ወላጆች፣ ሕፃናትና ወጣቶች በካቴድራሉ ግቢ በፍቅር ሲገናኙ።',
-        captionEn: 'Generations of students, parents, and elders gathering after Sunday liturgy.',
-        category: 'fellowship',
       },
     ],
     [config.churchPhotoDataUrl]
@@ -358,13 +326,6 @@ export function PublicSite() {
     if (galleryFilter === 'all') return allGalleryPhotos;
     return allGalleryPhotos.filter((p) => p.category === galleryFilter);
   }, [allGalleryPhotos, galleryFilter]);
-
-  const filteredDepartments = useMemo(() => {
-    if (selectedMainDept === 'ALL') return DEPARTMENTS;
-    const subs = getSubDepartmentsForMain(selectedMainDept);
-    if (subs.length > 0) return subs;
-    return DEPARTMENTS.filter((d) => d.code === (selectedMainDept as string));
-  }, [selectedMainDept]);
 
   const filteredMemories = useMemo(() => {
     return memories.filter((m) => {
@@ -475,9 +436,9 @@ export function PublicSite() {
 
   const navLinks: Array<{ href: string; am: string; en: string }> = [
     { href: '#about', am: COPY.nav.about.am, en: COPY.nav.about.en },
-    { href: '#ministries', am: COPY.nav.ministries.am, en: COPY.nav.ministries.en },
+    { href: '#cathedral', am: COPY.nav.cathedral.am, en: COPY.nav.cathedral.en },
     { href: '#gallery', am: COPY.nav.gallery.am, en: COPY.nav.gallery.en },
-    { href: '#schedule', am: COPY.nav.schedule.am, en: COPY.nav.schedule.en },
+    { href: '#alumni', am: COPY.nav.alumni.am, en: COPY.nav.alumni.en },
     { href: '#contact', am: COPY.nav.contact.am, en: COPY.nav.contact.en },
   ];
 
@@ -527,23 +488,18 @@ export function PublicSite() {
 
         {mobileMenuOpen && (
           <div className="lg:hidden border-t border-[#DFD2BA] bg-[#FAF6EE] px-4 py-3 flex flex-col gap-1 text-sm font-medium text-[#3D2314]">
-            {navLinks.map((item) => (
+            {navLinks.map((item, idx) => (
               <a
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileMenuOpen(false)}
-                className="py-2.5 border-b border-[#DFD2BA]/50 hover:text-[#5C1616]"
+                className={`py-2.5 hover:text-[#5C1616] ${
+                  idx < navLinks.length - 1 ? 'border-b border-[#DFD2BA]/50' : ''
+                }`}
               >
                 {pickText(lang, item.am, item.en)}
               </a>
             ))}
-            <a
-              href="#alumni"
-              onClick={() => setMobileMenuOpen(false)}
-              className="py-2.5 hover:text-[#5C1616]"
-            >
-              {pickText(lang, 'የቀድሞ ተማሪዎች ማስታወሻ', 'Alumni Memory Wall')}
-            </a>
           </div>
         )}
       </header>
@@ -586,10 +542,10 @@ export function PublicSite() {
 
               <div className="flex flex-wrap items-center gap-3.5 pt-2">
                 <a
-                  href="#ministries"
+                  href="#cathedral"
                   className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  <span>{pickText(lang, 'ክፍሎችንና መርሐ ግብር ይመልከቱ', 'Explore Ministries')}</span>
+                  <span>{pickText(lang, 'የካቴድራሉን ገጽታ ይመልከቱ', 'View Cathedral')}</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </a>
                 <a
@@ -750,81 +706,87 @@ export function PublicSite() {
           <HaregDivider />
         </div>
 
-        {/* MINISTRIES & DEPARTMENTS */}
-        <section id="ministries" className="max-w-7xl mx-auto px-4 sm:px-6 py-20 space-y-8">
+        {/* FRAMED CATHEDRAL LIVE-MOTION VIEWPORT (REAL CHURCH VIDEO, VIEW-ONLY — NEVER OPENS YOUTUBE) */}
+        <section id="cathedral" className="max-w-7xl mx-auto px-4 sm:px-6 py-20 space-y-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="max-w-2xl space-y-2">
               <p className="text-xs font-semibold text-[#5C1616]">
-                {pickText(lang, 'የአገልግሎት ክፍሎች', 'Service Ministries & Departments')}
+                {pickText(lang, 'እውነተኛ የካቴድራሉ እይታ', 'Authentic Cathedral View')}
               </p>
               <h2 className="font-editorial text-2xl sm:text-4xl font-bold text-[#3D2314]">
-                {pickText(lang, 'የሰንበት ት/ቤቱ ዋናና ንዑስ ክፍሎች', 'Active Sunday School Departments')}
+                {pickText(
+                  lang,
+                  'የደሴ ደብረ ቤቴል ቅድስት ሥላሴና ቅዱስ ገብርኤል ካቴድራል',
+                  'Dessie Debre Betel Holy Trinity & St. Gabriel Cathedral'
+                )}
               </h2>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedMainDept('ALL')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedMainDept === 'ALL' ? 'bg-[#5C1616] text-[#FAF6EE]' : 'bg-[#F4ECE0] text-[#6D4422] hover:text-[#3D2314]'
-                }`}
-              >
-                {pickText(lang, 'ሁሉም ክፍሎች', 'All')}
-              </button>
-              {MAIN_DEPARTMENTS.map((main) => (
-                <button
-                  key={main.code}
-                  type="button"
-                  onClick={() => setSelectedMainDept(main.code)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedMainDept === main.code
-                      ? 'bg-[#5C1616] text-[#FAF6EE]'
-                      : 'bg-[#F4ECE0] text-[#6D4422] hover:text-[#3D2314]'
-                  }`}
-                >
-                  {pickText(lang, main.nameAm, main.nameEn)}
-                </button>
-              ))}
+              <p className="text-sm text-[#6D4422] leading-relaxed">
+                {pickText(
+                  lang,
+                  'የካቴድራላችንን ውጫዊና መንፈሳዊ ግርማ ሞገስ ከዚህ በታች ባለው የእይታ መስኮት ውስጥ በቀጥታ ይመልከቱ።',
+                  'Experience the real architecture, courtyard, and sacred heritage of our cathedral framed cleanly in motion.'
+                )}
+              </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredDepartments.map((dept) => {
-              const sched = config.departmentSchedules.find((s) => s.code === dept.code);
-              return (
-                <article
-                  key={dept.code}
-                  className="rounded-xl border border-[#DFD2BA] bg-[#F4ECE0]/50 p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-2">
-                    <div className="text-xs font-mono-tabular text-[#6D4422]">
-                      <span className="font-semibold text-[#5C1616]">{dept.code}</span>
-                    </div>
-                    <h3 className="font-editorial text-lg font-bold text-[#3D2314]">
-                      {pickText(lang, dept.nameAm, dept.nameEn)}
-                    </h3>
-                    <p className="text-sm text-[#6D4422] leading-relaxed">
-                      {pickText(lang, dept.descriptionAm, dept.descriptionEn)}
-                    </p>
+          <div className="relative rounded-2xl border border-[#C5933A]/70 bg-[#1B0E07] p-2 sm:p-3 shadow-[0_24px_60px_-24px_rgba(43,23,13,0.45)]">
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#1B0E07]">
+              {/* Real cathedral photograph as instant poster beneath the video frame */}
+              <img
+                src={config.churchPhotoDataUrl || cathedralRealExterior}
+                alt={pickText(lang, 'ደሴ ደብረ ቤቴል ካቴድራል', 'Dessie Debre Betel Cathedral')}
+                className="absolute inset-0 w-full h-full object-cover opacity-80"
+              />
+
+              {/* Ambient cropped iframe: hides YouTube chrome/title/controls & blocks click-through */}
+              <iframe
+                ref={videoFrameRef}
+                src={`https://www.youtube-nocookie.com/embed/${CATHEDRAL_VIDEO_ID}?autoplay=1&mute=1&loop=1&playlist=${CATHEDRAL_VIDEO_ID}&controls=0&modestbranding=1&rel=0&playsinline=1&iv_load_policy=3&disablekb=1&fs=0&enablejsapi=1`}
+                title={pickText(lang, 'የደሴ ቅዱስ ገብርኤል ካቴድራል እይታ', 'Dessie Kidus Gebrael Cathedral view')}
+                allow="autoplay; encrypted-media"
+                tabIndex={-1}
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute left-1/2 top-1/2 w-[118%] h-[118%] -translate-x-1/2 -translate-y-1/2 border-0"
+              />
+
+              {/* Click-shield overlay + subtle editorial vignette so this stays strictly a framed view */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-t from-[#1B0E07]/75 via-transparent to-[#1B0E07]/25"
+              />
+
+              {/* Subtle minimal frame caption & ambient playback toggles (never leaves the site) */}
+              <div className="absolute inset-x-0 bottom-0 z-10 flex items-end justify-between gap-4 p-4 sm:p-6">
+                <div className="space-y-0.5 text-[#FAF6EE]">
+                  <div className="text-[11px] font-medium tracking-wide text-[#DFD2BA]">
+                    {pickText(lang, 'ደሴ፣ ደቡብ ወሎ ሀገረ ስብከት', 'Dessie, South Wollo Diocese')}
                   </div>
-                  <div className="pt-3 border-t border-[#DFD2BA] space-y-1 text-xs text-[#6D4422]">
-                    <div>
-                      <span className="font-semibold text-[#3D2314]">
-                        {pickText(lang, 'ጊዜ፡ ', 'Time: ')}
-                      </span>
-                      {pickText(lang, sched?.scheduleAm || dept.defaultScheduleAm, sched?.scheduleEn || dept.defaultScheduleEn)}
-                    </div>
-                    <div>
-                      <span className="font-semibold text-[#3D2314]">
-                        {pickText(lang, 'ቦታ፡ ', 'Location: ')}
-                      </span>
-                      {pickText(lang, sched?.hallAm || dept.roomOrHallAm, sched?.hallEn || dept.roomOrHallEn)}
-                    </div>
+                  <div className="font-editorial text-sm sm:text-lg font-bold leading-snug">
+                    {pickText(lang, 'ደብረ ቤቴል ቅዱስ ገብርኤል ካቴድራል', 'Debre Betel Kidus Gebrael Cathedral')}
                   </div>
-                </article>
-              );
-            })}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleVideoPlay}
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#FAF6EE]/90 text-[#3D2314] hover:bg-white transition-colors cursor-pointer"
+                    aria-label={videoPaused ? pickText(lang, 'አጫውት', 'Play view') : pickText(lang, 'አቁም', 'Pause view')}
+                  >
+                    {videoPaused ? <Play className="w-4 h-4 ml-0.5" /> : <Pause className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleVideoMute}
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#FAF6EE]/90 text-[#3D2314] hover:bg-white transition-colors cursor-pointer"
+                    aria-label={videoMuted ? pickText(lang, 'ድምፅ ክፈት', 'Unmute') : pickText(lang, 'ድምፅ ዝጋ', 'Mute')}
+                  >
+                    {videoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -931,144 +893,6 @@ export function PublicSite() {
               ))}
             </div>
           )}
-        </section>
-
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <HaregDivider />
-        </div>
-
-        {/* WEEKLY SCHEDULE, MEMBER SERVICES & UPCOMING 50TH GOLDEN JUBILEE */}
-        <section id="schedule" className="max-w-7xl mx-auto px-4 sm:px-6 py-20 space-y-14">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-            {/* Left 7 cols: Weekly Schedule Table */}
-            <div className="lg:col-span-7 space-y-5">
-              <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-[#5C1616]">
-                  {pickText(lang, 'ሳምንታዊ መርሐ ግብር', 'Weekly Program')}
-                </p>
-                <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-[#3D2314]">
-                  {pickText(lang, 'የትምህርትና የመዝሙር ሰዓታት', 'Class & Choir Schedule')}
-                </h2>
-              </div>
-
-              <div className="overflow-x-auto border-y border-[#DFD2BA]">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead>
-                    <tr className="border-b border-[#DFD2BA] text-[#5C1616]">
-                      <th className="py-3 pr-4 font-semibold">{pickText(lang, 'ክፍል', 'Department')}</th>
-                      <th className="py-3 pr-4 font-semibold">{pickText(lang, 'ጊዜ', 'Schedule')}</th>
-                      <th className="py-3 font-semibold">{pickText(lang, 'ቦታ', 'Hall / Location')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#DFD2BA]/70">
-                    {config.departmentSchedules.map((sched) => {
-                      const meta = findDepartmentMeta(sched.code);
-                      return (
-                        <tr key={sched.code}>
-                          <td className="py-3 pr-4 font-semibold text-[#3D2314] whitespace-nowrap">
-                            {pickText(lang, meta?.nameAm || sched.code, meta?.nameEn || sched.code)}
-                          </td>
-                          <td className="py-3 pr-4 text-[#6D4422]">
-                            {pickText(lang, sched.scheduleAm, sched.scheduleEn)}
-                          </td>
-                          <td className="py-3 text-[#6D4422]">
-                            {pickText(lang, sched.hallAm, sched.hallEn)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Right 5 cols: Upcoming 50th Golden Jubilee + Member Services */}
-            <div className="lg:col-span-5 space-y-6 lg:border-l lg:border-[#DFD2BA] lg:pl-10">
-              <div className="space-y-4">
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-[#5C1616]">
-                    {pickText(lang, 'የመጪው ታላቅ በዓል', 'Upcoming Milestone')}
-                  </p>
-                  <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
-                    {pickText(lang, config.countdownHeadlineAm, config.countdownHeadlineEn)}
-                  </h3>
-                </div>
-
-                <div className="grid grid-cols-4 gap-3 py-4 border-y border-[#DFD2BA]">
-                  {[
-                    { value: countdown.days, labelAm: 'ቀናት', labelEn: 'Days' },
-                    { value: countdown.hours, labelAm: 'ሰዓታት', labelEn: 'Hours' },
-                    { value: countdown.minutes, labelAm: 'ደቂቃ', labelEn: 'Min' },
-                    { value: countdown.seconds, labelAm: 'ሰከንድ', labelEn: 'Sec' },
-                  ].map((unit) => (
-                    <div key={unit.labelEn} className="text-center">
-                      <div className="font-mono-tabular text-2xl font-bold text-[#5C1616] tabular-nums">
-                        {String(unit.value).padStart(2, '0')}
-                      </div>
-                      <div className="text-[11px] font-medium text-[#6D4422]">
-                        {pickText(lang, unit.labelAm, unit.labelEn)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {config.jubileeEvents.length > 0 && (
-                  <div className="divide-y divide-[#DFD2BA]">
-                    {config.jubileeEvents.map((ev) => (
-                      <div key={ev.id} className="py-3 first:pt-0 space-y-0.5">
-                        <div className="text-xs text-[#5C1616] font-semibold flex flex-wrap gap-1.5">
-                          <span>{pickText(lang, ev.dateLabelAm, ev.dateLabelEn)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-[#6D4422]">{ev.timeLabel}</span>
-                        </div>
-                        <div className="text-sm font-semibold text-[#3D2314]">
-                          {pickText(lang, ev.titleAm, ev.titleEn)}
-                        </div>
-                        <div className="text-xs text-[#6D4422]">
-                          {pickText(lang, ev.locationAm, ev.locationEn)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-4 border-t border-[#DFD2BA] space-y-3">
-                <div className="flex items-center gap-2 text-[#5C1616]">
-                  <Calendar className="w-4 h-4 shrink-0" />
-                  <h4 className="font-semibold text-sm text-[#3D2314]">
-                    {pickText(lang, 'አዲስ ተማሪ ምዝገባና ዲጂታል አገልግሎት', 'Student Registration & Announcements')}
-                  </h4>
-                </div>
-                <p className="text-xs text-[#6D4422] leading-relaxed">
-                  {pickText(
-                    lang,
-                    'ተማሪዎች መረጃቸውን ለመመዝገብ፣ የQR መታወቂያ ለማግኘት እና የፈቃድ ጥያቄ ለመላክ ይፋዊውን የቴሌግራም ቦት መጠቀም ይችላሉ።',
-                    'Current and new students can register, download their QR ID card, check attendance, or submit leave requests via our official Telegram bot.'
-                  )}
-                </p>
-                <div className="flex flex-wrap gap-2.5">
-                  <a
-                    href={config.telegramBotUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{pickText(lang, 'በቴሌግራም ቦት ይመዝገቡ', 'Open Registration Bot')}</span>
-                  </a>
-                  <a
-                    href={config.telegramChannelUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#5C1616] border border-[#C5933A] hover:bg-[#F2EADB] rounded-lg transition-colors"
-                  >
-                    <span>{pickText(lang, 'ይፋዊ ቻናል ይቀላቀሉ', 'Join Channel')}</span>
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
         </section>
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
@@ -1483,8 +1307,8 @@ export function PublicSite() {
         </section>
 
         <footer className="border-t border-[#DFD2BA] bg-[#FAF6EE]">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6D4422]">
-            <span>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs sm:text-sm text-[#4A2C16]">
+            <span className="font-medium text-center sm:text-left">
               {pickText(
                 lang,
                 '© የደሴ ደብረ ቤቴል ካቴድራል ቤተ አብርሃም ሰንበት ት/ቤት',
@@ -1495,9 +1319,10 @@ export function PublicSite() {
               href="https://zewdneh.vercel.app/"
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium text-[#5C1616] hover:text-[#3D2314] hover:underline transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold text-[#5C1616] hover:text-[#3D2314] hover:bg-[#F4ECE0] no-underline hover:no-underline transition-colors whitespace-nowrap shrink-0"
             >
-              Powered by ዘውድ
+              <span className="text-[#6D4422] font-normal">Powered by</span>
+              <span className="font-editorial font-bold text-[#5C1616] tracking-wide">ዘውድ</span>
             </a>
           </div>
         </footer>
