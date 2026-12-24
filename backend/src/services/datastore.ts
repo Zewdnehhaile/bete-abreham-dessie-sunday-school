@@ -7,6 +7,7 @@ import {
   BroadcastLog,
   ChannelPostRecord,
   DepartmentCode,
+  GalleryItem,
   LessonItem,
   PublicSiteConfig,
   StudentRecord,
@@ -72,6 +73,7 @@ const memoryStore = {
   adminUsers: new Map<string, StoredAdminUser>(),
   broadcasts: new Map<string, BroadcastLog>(),
   channelPosts: new Map<string, ChannelPostRecord>(),
+  gallery: new Map<string, GalleryItem>(),
   channelConfig: null as ChannelIntegrationStored | null,
   botSessions: new Map<string, BotWizardSession>(),
   portalCodes: new Map<string, PortalVerificationCode>(),
@@ -611,7 +613,31 @@ export async function listSupportTickets(): Promise<SupportTicket[]> {
   const db = initFirestoreIfConfigured();
   if (db) {
     const snap = await db.collection('support_tickets').get();
-    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicket, 'id'>) }));
+    const rows = snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const message =
+        typeof data.message === 'string' && data.message.trim()
+          ? data.message
+          : typeof data.text === 'string' && data.text.trim()
+          ? data.text
+          : typeof data.reason === 'string' && data.reason.trim()
+          ? data.reason
+          : typeof data.body === 'string' && data.body.trim()
+          ? data.body
+          : '';
+      return {
+        ...(data as Omit<SupportTicket, 'id'>),
+        id: d.id,
+        studentName: String(data.studentName || 'Member'),
+        department: (data.department as SupportTicket['department']) || 'GEN',
+        type: data.type === 'leave' ? 'leave' : 'inquiry',
+        message,
+        status:
+          data.status === 'replied' || data.status === 'closed' ? data.status : 'open',
+        createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+      } as SupportTicket;
+    });
     return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }
   return Array.from(memoryStore.supportTickets.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -784,6 +810,21 @@ export async function createBroadcastLog(input: Omit<BroadcastLog, 'id' | 'creat
   return record;
 }
 
+export async function deleteBroadcastLog(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('broadcasts').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    realtimeBus.publish('broadcasts');
+    return true;
+  }
+  const ok = memoryStore.broadcasts.delete(id);
+  if (ok) realtimeBus.publish('broadcasts');
+  return ok;
+}
+
 // ---------- Telegram Bot Wizard Sessions ----------
 export async function getBotSession(chatId: string): Promise<BotWizardSession | null> {
   const db = initFirestoreIfConfigured();
@@ -925,3 +966,50 @@ export async function deleteChannelPost(id: string): Promise<boolean> {
   return ok;
 }
 
+// ---------- Official Parish Photo Gallery ----------
+export async function listGalleryItems(): Promise<GalleryItem[]> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const snap = await db.collection('gallery_items').get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryItem, 'id'>) }));
+    return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  return Array.from(memoryStore.gallery.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export async function createGalleryItem(
+  input: Omit<GalleryItem, 'id' | 'createdAt'>
+): Promise<GalleryItem> {
+  const id = `gal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: GalleryItem = stripUndefinedDeep({
+    ...input,
+    id,
+    createdAt: new Date().toISOString(),
+  });
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    await db.collection('gallery_items').doc(id).set(record);
+    realtimeBus.publish('gallery');
+    return record;
+  }
+  memoryStore.gallery.set(id, record);
+  realtimeBus.publish('gallery');
+  return record;
+}
+
+export async function deleteGalleryItem(id: string): Promise<boolean> {
+  const db = initFirestoreIfConfigured();
+  if (db) {
+    const ref = db.collection('gallery_items').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    realtimeBus.publish('gallery');
+    return true;
+  }
+  const ok = memoryStore.gallery.delete(id);
+  if (ok) realtimeBus.publish('gallery');
+  return ok;
+}

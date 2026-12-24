@@ -19,10 +19,10 @@ export const COPY = {
     en: '50th Golden Jubilee · 1969–2019 E.C.',
   },
   nav: {
-    home: { am: 'መነሻ', en: 'Home' },
-    jubilee: { am: '50ኛ ኢዮቤልዩ', en: '50th Jubilee' },
-    history: { am: 'የ50 ዓመት ታሪክ', en: '50-Year History' },
-    alumni: { am: 'የቀድሞ ተማሪዎች', en: 'Memory Wall' },
+    about: { am: 'ስለ እኛ', en: 'About' },
+    ministries: { am: 'ክፍሎች', en: 'Ministries' },
+    gallery: { am: 'ጋለሪ', en: 'Gallery' },
+    schedule: { am: 'መርሐ ግብር', en: 'Schedule' },
     contact: { am: 'አድራሻ', en: 'Contact' },
   },
 };

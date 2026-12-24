@@ -651,3 +651,17 @@ export interface ChannelPostRecord {
   createdAt: string;
 }
 
+export type GalleryCategory = 'heritage' | 'liturgy' | 'education' | 'fellowship' | 'events';
+
+export interface GalleryItem {
+  id: string;
+  titleAm: string;
+  titleEn: string;
+  captionAm?: string;
+  captionEn?: string;
+  category: GalleryCategory;
+  imageDataUrl: string;
+  dateLabel?: string;
+  uploadedBy: string;
+  createdAt: string;
+}

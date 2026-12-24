@@ -13,6 +13,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Official Parish Photo Gallery: public read, writes strictly via backend Admin API
+    match /gallery_items/{itemId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // All sensitive Sunday School collections are strictly locked from direct client access
     // and managed exclusively through authenticated backend Admin/Parent proxy endpoints.
     match /students/{studentId} {

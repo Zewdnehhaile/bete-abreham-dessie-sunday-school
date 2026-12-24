@@ -17,6 +17,8 @@ import {
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Printer,
@@ -122,6 +124,7 @@ export function AdminPortal() {
 
   // Workspace data
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [overview, setOverview] = useState<OverviewStats | null>(null);
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -222,14 +225,19 @@ export function AdminPortal() {
   const [lessonSummaryEn, setLessonSummaryEn] = useState('');
   const [lessonContent, setLessonContent] = useState('');
 
-  // Ticket reply state
+  // Ticket reply & filter state
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyingTicketId, setReplyingTicketId] = useState<string | null>(null);
+  const [ticketFilter, setTicketFilter] = useState<'all' | 'open' | 'leave' | 'inquiry' | 'replied' | 'closed'>('all');
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
 
-  // Broadcast form state
+  // Broadcast form & delete state
   const [broadcastTarget, setBroadcastTarget] = useState<DepartmentCode | 'ALL'>('ALL');
   const [broadcastMessage, setBroadcastMessage] = useState('');
   const [broadcastSending, setBroadcastSending] = useState(false);
+  const [confirmDeleteBroadcastId, setConfirmDeleteBroadcastId] = useState<string | null>(null);
+  const [deletingBroadcastId, setDeletingBroadcastId] = useState<string | null>(null);
 
   // Enforce noindex meta tag on hidden Admin route
   useEffect(() => {
@@ -413,6 +421,32 @@ export function AdminPortal() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [user, showEnrollModal, loadWorkspaceData]);
+
+  // Always refresh Support/Leave tickets and Broadcasts when opening those tabs so newly arrived messages show immediately
+  const refreshTickets = useCallback(async () => {
+    if (!user) return;
+    setTicketsLoading(true);
+    setTicketsError(null);
+    try {
+      const r = await apiFetch<{ tickets: SupportTicket[] }>('/api/admin/tickets');
+      setTickets(r.tickets || []);
+    } catch (err) {
+      setTicketsError((err as Error).message || 'Failed to load support & leave messages.');
+    } finally {
+      setTicketsLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (activeTab === 'tickets') {
+      void refreshTickets();
+    } else if (activeTab === 'broadcasts' && (user.role === 'admin' || user.role === 'super_admin')) {
+      void apiFetch<{ broadcasts: BroadcastLog[] }>('/api/admin/broadcasts')
+        .then((r) => setBroadcasts(r.broadcasts || []))
+        .catch(() => undefined);
+    }
+  }, [activeTab, user, refreshTickets]);
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -658,6 +692,14 @@ export function AdminPortal() {
     () => tickets.filter((t) => t.status === 'open').length,
     [tickets]
   );
+  const filteredTickets = useMemo(() => {
+    return tickets.filter((t) => {
+      if (ticketFilter === 'all') return true;
+      if (ticketFilter === 'leave') return t.type === 'leave';
+      if (ticketFilter === 'inquiry') return t.type !== 'leave';
+      return t.status === ticketFilter;
+    });
+  }, [tickets, ticketFilter]);
   const pendingAlumniCount = useMemo(
     () => (user?.role === 'super_admin' ? alumni.filter((a) => a.status === 'pending').length : 0),
     [alumni, user?.role]
@@ -1156,6 +1198,32 @@ export function AdminPortal() {
     }
   };
 
+  const handleDeleteBroadcast = async (id: string) => {
+    setDeletingBroadcastId(id);
+    try {
+      await apiFetch(`/api/admin/broadcasts/${id}`, { method: 'DELETE' });
+      setBroadcasts((prev) => prev.filter((b) => b.id !== id));
+      setConfirmDeleteBroadcastId(null);
+      setStatusBanner(pickText(lang, 'ማስታወቂያው ተሰርዟል።', 'Broadcast deleted.'));
+    } catch (err) {
+      const msg = (err as Error).message || '';
+      if (msg.includes('404')) {
+        setStatusBanner(
+          pickText(
+            lang,
+            'ይህን ማስታወቂያ ለመሰረዝ ሰርቨሩ ላይ የቅርብ ጊዜውን ኮድ ያዘምኑ።',
+            'Broadcast delete route is not deployed on the server yet. Please deploy the latest update.'
+          )
+        );
+      } else {
+        setStatusBanner(msg);
+      }
+      setConfirmDeleteBroadcastId(null);
+    } finally {
+      setDeletingBroadcastId(null);
+    }
+  };
+
   if (checkingAuth) {
     return (
       <div className="min-h-screen bg-[#FAF6EE] flex items-center justify-center p-6 text-sm text-[#6D4422]">
@@ -1318,46 +1386,84 @@ export function AdminPortal() {
     );
   }
 
-  const navItems: Array<{ id: AdminTab; labelAm: string; labelEn: string; icon: React.ReactNode; visible: boolean }> = [
-    { id: 'overview', labelAm: 'ማጠቃለያ', labelEn: 'Overview', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
-    { id: 'members', labelAm: 'አባላት እና ማጽደቂያ', labelEn: 'Members & Approvals', icon: <Users className="w-4 h-4" />, visible: true },
-    { id: 'idcards', labelAm: 'የመታወቂያ ስቱዲዮ', labelEn: 'ID Card Studio', icon: <CreditCard className="w-4 h-4" />, visible: true },
-    { id: 'attendance', labelAm: 'የመገኘት መቃኛ', labelEn: 'Attendance Scanner', icon: <QrCode className="w-4 h-4" />, visible: true },
+  const navItems: Array<{
+    id: AdminTab;
+    group: 'core' | 'comms' | 'system';
+    labelAm: string;
+    labelEn: string;
+    shortAm: string;
+    shortEn: string;
+    icon: React.ReactNode;
+    visible: boolean;
+  }> = [
+    { id: 'overview', group: 'core', labelAm: 'ማጠቃለያ', labelEn: 'Overview', shortAm: 'ማጠቃለያ', shortEn: 'Overview', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
+    { id: 'members', group: 'core', labelAm: 'አባላት እና ማጽደቂያ', labelEn: 'Members & Approvals', shortAm: 'አባላት', shortEn: 'Members', icon: <Users className="w-4 h-4" />, visible: true },
+    { id: 'idcards', group: 'core', labelAm: 'የመታወቂያ ስቱዲዮ', labelEn: 'ID Card Studio', shortAm: 'መታወቂያ', shortEn: 'ID Cards', icon: <CreditCard className="w-4 h-4" />, visible: true },
+    { id: 'attendance', group: 'core', labelAm: 'የመገኘት መቃኛ', labelEn: 'Attendance Scanner', shortAm: 'መገኘት', shortEn: 'Attendance', icon: <QrCode className="w-4 h-4" />, visible: true },
     {
       id: 'lessons',
+      group: 'comms',
       labelAm: 'የቻናል ፖስት እና AI',
       labelEn: 'Channel Posts & AI',
+      shortAm: 'ቻናል እና AI',
+      shortEn: 'Channel & AI',
       icon: <Send className="w-4 h-4" />,
       visible: user.role === 'admin' || user.role === 'super_admin',
     },
-    { id: 'tickets', labelAm: 'ፈቃድ እና ጥያቄዎች', labelEn: 'Support & Leave Desk', icon: <MessageSquare className="w-4 h-4" />, visible: true },
+    { id: 'tickets', group: 'comms', labelAm: 'ፈቃድ እና ጥያቄዎች', labelEn: 'Support & Leave Desk', shortAm: 'ፈቃድና ጥያቄ', shortEn: 'Permissions', icon: <MessageSquare className="w-4 h-4" />, visible: true },
     {
       id: 'broadcasts',
+      group: 'comms',
       labelAm: 'ማስታወቂያ መላኪያ',
       labelEn: 'Broadcast Center',
+      shortAm: 'ማስታወቂያ',
+      shortEn: 'Broadcasts',
       icon: <Radio className="w-4 h-4" />,
       visible: user.role === 'admin' || user.role === 'super_admin',
     },
     {
       id: 'settings',
+      group: 'system',
       labelAm: 'ኢዮቤልዩ እና አስተዳዳሪዎች',
       labelEn: 'Website & Super Admin',
+      shortAm: 'ቅንብሮች',
+      shortEn: 'Settings',
       icon: <Settings className="w-4 h-4" />,
       visible: user.role === 'super_admin',
     },
   ];
 
+  const getTabBadgeCount = (id: AdminTab) =>
+    id === 'members'
+      ? pendingRegistrationsCount + pendingEditsCount
+      : id === 'tickets'
+      ? openTicketsCount
+      : id === 'settings'
+      ? pendingAlumniCount
+      : 0;
+
+  const visibleNavItems = navItems.filter((i) => i.visible);
+  const navGroups: Array<{ key: 'core' | 'comms' | 'system'; labelAm: string; labelEn: string }> = [
+    { key: 'core', labelAm: 'ዋና አስተዳደር', labelEn: 'Management' },
+    { key: 'comms', labelAm: 'ግንኙነትና መልዕክት', labelEn: 'Communication' },
+    { key: 'system', labelAm: 'ሥርዓት', labelEn: 'System' },
+  ];
+
   return (
     <>
     <div className="min-h-screen bg-[#FAF6EE] text-[#3D2314] flex flex-col lg:flex-row print:hidden">
-      {/* Sidebar */}
-      <aside className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-[#DFD2BA] bg-[#F4ECE0] flex flex-col">
-        <div className="p-5 border-b border-[#DFD2BA] flex items-center gap-3">
+      {/* Sticky Collapsible Sidebar (Desktop) */}
+      <aside
+        className={`${
+          sidebarOpen ? 'lg:flex' : 'lg:hidden'
+        } hidden w-60 shrink-0 border-r border-[#DFD2BA] bg-[#F4ECE0] flex-col lg:sticky lg:top-0 lg:h-screen`}
+      >
+        <div className="p-4 border-b border-[#DFD2BA] flex items-center gap-3">
           <img
             src="/assets/aistudio/photo_2026-05-09_23-23-41__2__5d571d60.jpg"
             alt="Crest"
             referrerPolicy="no-referrer"
-            className="w-10 h-10 rounded-full border border-[#C5933A] object-cover shrink-0"
+            className="w-9 h-9 rounded-full border border-[#C5933A] object-cover shrink-0"
           />
           <div className="min-w-0">
             <div className="font-editorial font-bold text-sm text-[#5C1616] truncate">ቤተ አብርሃም አስተዳደር</div>
@@ -1367,44 +1473,46 @@ export function AdminPortal() {
           </div>
         </div>
 
-        <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto flex-1">
-          {navItems
-            .filter((i) => i.visible)
-            .map((item) => {
-              const badgeCount =
-                item.id === 'members'
-                  ? pendingRegistrationsCount + pendingEditsCount
-                  : item.id === 'tickets'
-                  ? openTicketsCount
-                  : item.id === 'settings'
-                  ? pendingAlumniCount
-                  : 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setShowBellMenu(false);
-                  }}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === item.id
-                      ? 'bg-[#5C1616] text-[#FAF6EE]'
-                      : 'text-[#6D4422] hover:bg-[#FAF6EE] hover:text-[#3D2314]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    {item.icon}
-                    <span>{pickText(lang, item.labelAm, item.labelEn)}</span>
-                  </span>
-                  {badgeCount > 0 && (
-                    <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white">
-                      {badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+        <nav className="p-3 flex flex-col gap-4 overflow-y-auto flex-1">
+          {navGroups.map((grp) => {
+            const items = visibleNavItems.filter((i) => i.group === grp.key);
+            if (items.length === 0) return null;
+            return (
+              <div key={grp.key} className="space-y-1">
+                <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#6D4422]/80">
+                  {pickText(lang, grp.labelAm, grp.labelEn)}
+                </div>
+                {items.map((item) => {
+                  const badgeCount = getTabBadgeCount(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setShowBellMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                        activeTab === item.id
+                          ? 'bg-[#5C1616] text-[#FAF6EE]'
+                          : 'text-[#6D4422] hover:bg-[#FAF6EE] hover:text-[#3D2314]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        {item.icon}
+                        <span className="truncate">{pickText(lang, item.labelAm, item.labelEn)}</span>
+                      </span>
+                      {badgeCount > 0 && (
+                        <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white shrink-0">
+                          {badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
 
         <div className="p-3 border-t border-[#DFD2BA] flex items-center justify-between gap-2">
@@ -1428,9 +1536,33 @@ export function AdminPortal() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 px-6 border-b border-[#DFD2BA] bg-[#FAF6EE] flex items-center justify-between gap-4 relative">
-          <div className="text-xs text-[#6D4422] font-medium truncate">
-            Management Suite / {navItems.find((i) => i.id === activeTab)?.labelEn}
+        <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 border-b border-[#DFD2BA] bg-[#FAF6EE]/95 backdrop-blur-sm flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#DFD2BA] bg-[#F4ECE0] text-[#5C1616] hover:bg-[#EBE0CE] cursor-pointer shrink-0"
+              title={sidebarOpen ? pickText(lang, 'ጎን ምናሌ ደብቅ', 'Hide sidebar') : pickText(lang, 'ጎን ምናሌ አሳይ', 'Show sidebar')}
+              aria-label="Toggle sidebar"
+            >
+              {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
+            <img
+              src="/assets/aistudio/photo_2026-05-09_23-23-41__2__5d571d60.jpg"
+              alt="Crest"
+              referrerPolicy="no-referrer"
+              className="w-7 h-7 rounded-full border border-[#C5933A] object-cover shrink-0 lg:hidden"
+            />
+            <div className="text-xs text-[#6D4422] font-medium truncate">
+              <span className="hidden sm:inline">Management Suite / </span>
+              <span className="font-semibold text-[#5C1616]">
+                {pickText(
+                  lang,
+                  navItems.find((i) => i.id === activeTab)?.labelAm || '',
+                  navItems.find((i) => i.id === activeTab)?.labelEn || ''
+                )}
+              </span>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <div className="relative">
@@ -1570,11 +1702,61 @@ export function AdminPortal() {
                 <span>{pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setLang((l) => (l === 'am' ? 'en' : 'am'))}
+              className="lg:hidden px-2.5 py-1.5 text-xs font-semibold border border-[#C5933A] rounded-lg text-[#5C1616] cursor-pointer"
+            >
+              {lang === 'am' ? 'EN' : 'አማ'}
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#DFD2BA] text-[#5C1616] hover:bg-[#F2EADB] cursor-pointer"
+              title={pickText(lang, 'ውጣ', 'Logout')}
+              aria-label="Logout"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
           </div>
         </header>
 
+        {/* Sticky Inner Navigation Bar for quick tab switching */}
+        <nav
+          aria-label="Admin workspace sections"
+          className="sticky top-14 z-20 px-4 lg:px-6 border-b border-[#DFD2BA] bg-[#F4ECE0]/95 backdrop-blur-sm flex items-center gap-1 overflow-x-auto"
+        >
+          {visibleNavItems.map((item) => {
+            const isActive = activeTab === item.id;
+            const badgeCount = getTabBadgeCount(item.id);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setShowBellMenu(false);
+                }}
+                className={`relative inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#5C1616] text-[#5C1616]'
+                    : 'border-transparent text-[#6D4422] hover:text-[#3D2314] hover:border-[#C5933A]/60'
+                }`}
+              >
+                {item.icon}
+                <span>{pickText(lang, item.shortAm, item.shortEn)}</span>
+                {badgeCount > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white leading-none">
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
         {statusBanner && (
-          <div className="mx-6 mt-4 px-4 py-2.5 rounded-lg border border-[#C5933A] bg-[#F4ECE0] text-xs text-[#3D2314] flex items-center justify-between gap-4">
+          <div className="mx-4 lg:mx-6 mt-4 px-4 py-2.5 rounded-lg border border-[#C5933A] bg-[#F4ECE0] text-xs text-[#3D2314] flex items-center justify-between gap-4">
             <span>{statusBanner}</span>
             <button type="button" onClick={() => setStatusBanner(null)} className="text-[#5C1616] cursor-pointer">
               <X className="w-4 h-4" />
@@ -1582,7 +1764,7 @@ export function AdminPortal() {
           </div>
         )}
 
-        <main className="p-6 flex-1 space-y-6">
+        <main className="p-4 lg:p-6 flex-1 space-y-6">
           {/* OVERVIEW */}
           {activeTab === 'overview' && overview && (
             <div className="space-y-6">
@@ -2754,86 +2936,185 @@ export function AdminPortal() {
             />
           )}
 
-          {/* SUPPORT & LEAVE DESK */}
+          {/* SUPPORT & LEAVE DESK (PERMISSIONS & INQUIRIES) */}
           {activeTab === 'tickets' && (
-            <div className="space-y-3">
-              {tickets.length === 0 ? (
+            <div className="space-y-4">
+              {/* Inner filter bar + refresh */}
+              <div className="rounded-xl border border-[#DFD2BA] bg-[#F4ECE0] p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { key: 'all', am: 'ሁሉም', en: 'All', count: tickets.length },
+                      { key: 'open', am: 'ክፍት', en: 'Open', count: tickets.filter((t) => t.status === 'open').length },
+                      { key: 'leave', am: 'ፈቃድ', en: 'Leave', count: tickets.filter((t) => t.type === 'leave').length },
+                      { key: 'inquiry', am: 'ድጋፍ/ጥያቄ', en: 'Inquiries', count: tickets.filter((t) => t.type !== 'leave').length },
+                      { key: 'replied', am: 'የተመለሱ', en: 'Replied', count: tickets.filter((t) => t.status === 'replied').length },
+                      { key: 'closed', am: 'የተዘጉ', en: 'Closed', count: tickets.filter((t) => t.status === 'closed').length },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setTicketFilter(f.key)}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        ticketFilter === f.key
+                          ? 'bg-[#5C1616] text-[#FAF6EE]'
+                          : 'bg-[#FAF6EE] text-[#6D4422] border border-[#DFD2BA] hover:text-[#3D2314]'
+                      }`}
+                    >
+                      {pickText(lang, f.am, f.en)}{' '}
+                      <span className="font-mono-tabular opacity-80">({f.count})</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshTickets()}
+                  disabled={ticketsLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#C5933A] bg-[#FAF6EE] text-[#5C1616] rounded-lg hover:bg-[#EBE0CE] disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${ticketsLoading ? 'animate-spin' : ''}`} />
+                  <span>{pickText(lang, 'መልዕክቶችን አዘምን', 'Refresh Messages')}</span>
+                </button>
+              </div>
+
+              {ticketsError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-center justify-between gap-3">
+                  <span>{ticketsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshTickets()}
+                    className="underline font-semibold cursor-pointer"
+                  >
+                    {pickText(lang, 'እንደገና ሞክር', 'Retry')}
+                  </button>
+                </div>
+              )}
+
+              {ticketsLoading && tickets.length === 0 ? (
                 <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-8 text-center text-xs text-[#6D4422]">
-                  No support inquiries or leave requests yet.
+                  {pickText(lang, 'የተላኩ መልዕክቶች እየተጫኑ ነው...', 'Loading received messages...')}
+                </div>
+              ) : filteredTickets.length === 0 ? (
+                <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-8 text-center text-xs text-[#6D4422]">
+                  {ticketFilter === 'all'
+                    ? pickText(lang, 'እስካሁን የደረሰ የፈቃድ ወይም የድጋፍ መልዕክት የለም።', 'No support inquiries or leave requests yet.')
+                    : pickText(lang, 'በዚህ ማጣሪያ ውስጥ መልዕክት የለም።', 'No messages match the selected filter.')}
                 </div>
               ) : (
-                tickets.map((t) => (
-                  <div key={t.id} className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="space-y-0.5">
-                        <div className="font-semibold text-[#3D2314]">
-                          {t.studentName} · <span className="font-mono-tabular text-[#5C1616]">{t.department}</span> ·{' '}
-                          {t.type.toUpperCase()}
+                filteredTickets.map((t) => {
+                  const safeCreatedAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : '';
+                  const dateLabel = safeCreatedAt
+                    ? formatEthiopianDate(safeCreatedAt.slice(0, 10), lang)
+                    : pickText(lang, 'ያልታወቀ ቀን', 'Unknown date');
+                  const timeLabel = safeCreatedAt ? new Date(safeCreatedAt).toLocaleTimeString() : '';
+                  const isLeave = t.type === 'leave';
+                  const receivedMessage = (t.message || '').trim();
+                  return (
+                    <div key={t.id} className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-[#3D2314]">
+                            <span>{t.studentName || 'Member'}</span>
+                            <span className="font-mono-tabular text-[#5C1616]">· {t.department || 'GEN'}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                isLeave ? 'bg-amber-100 text-amber-900' : 'bg-[#EFE6D5] text-[#5C1616]'
+                              }`}
+                            >
+                              {isLeave
+                                ? pickText(lang, 'የፈቃድ ጥያቄ', 'Leave Request')
+                                : pickText(lang, 'ድጋፍ / ጥያቄ', 'Support Inquiry')}
+                            </span>
+                            {t.telegramId && (
+                              <span className="text-[10px] font-mono-tabular text-[#6D4422]">
+                                TG: {t.telegramId}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6D4422]">
+                            {dateLabel}
+                            {timeLabel && (
+                              <>
+                                {' '}· <span className="font-mono-tabular">{timeLabel}</span>
+                              </>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-[#6D4422]">
-                          {formatEthiopianDate(t.createdAt.slice(0, 10), lang)} ·{' '}
-                          <span className="font-mono-tabular">{new Date(t.createdAt).toLocaleTimeString()}</span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`uppercase font-semibold px-2 py-0.5 rounded text-[11px] ${
+                              t.status === 'open'
+                                ? 'bg-red-100 text-red-700'
+                                : t.status === 'replied'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-[#DFD2BA] text-[#6D4422]'
+                            }`}
+                          >
+                            {t.status}
+                          </span>
+                          {t.status !== 'closed' && (
+                            <button
+                              type="button"
+                              onClick={() => handleCloseTicket(t.id)}
+                              className="px-2 py-0.5 text-[11px] font-semibold border border-[#C5933A] text-[#5C1616] rounded hover:bg-[#F4ECE0] cursor-pointer"
+                            >
+                              {pickText(lang, 'ዝጋ', 'Mark Closed')}
+                            </button>
+                          )}
+                          {(user.role === 'admin' || user.role === 'super_admin') && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTicket(t.id)}
+                              className="p-1 text-[#5C1616] hover:bg-[#5C1616]/10 rounded cursor-pointer"
+                              aria-label="Delete ticket"
+                              title={pickText(lang, 'ጥያቄ ሰርዝ', 'Delete ticket')}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`uppercase font-semibold px-2 py-0.5 rounded text-[11px] ${
-                            t.status === 'open'
-                              ? 'bg-red-100 text-red-700'
-                              : t.status === 'replied'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-[#DFD2BA] text-[#6D4422]'
-                          }`}
+
+                      <div className="rounded-lg border border-[#DFD2BA] bg-white px-3.5 py-2.5 space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#6D4422]">
+                          {pickText(lang, 'የደረሰ መልዕክት', 'Received Message')}
+                        </div>
+                        <p className="text-sm text-[#3D2314] whitespace-pre-wrap break-words leading-relaxed">
+                          {receivedMessage || pickText(lang, '(ባዶ መልዕክት)', '(Empty message)')}
+                        </p>
+                      </div>
+
+                      {t.adminReply && (
+                        <div className="p-3 rounded-lg bg-[#F4ECE0] border border-[#DFD2BA]/70 text-xs text-[#3D2314] whitespace-pre-wrap break-words">
+                          <span className="font-semibold text-[#5C1616]">
+                            {pickText(lang, 'ምላሽ', 'Reply')} ({t.repliedBy || 'Staff'}):{' '}
+                          </span>
+                          {t.adminReply}
+                        </div>
+                      )}
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={replyDrafts[t.id] || ''}
+                          onChange={(e) => setReplyDrafts((p) => ({ ...p, [t.id]: e.target.value }))}
+                          placeholder={pickText(lang, 'ምላሽ ይጻፉ (በቴሌግራም ይላካል)...', 'Write reply (delivered via Telegram if linked)...')}
+                          className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={replyingTicketId === t.id || !(replyDrafts[t.id] || '').trim()}
+                          onClick={() => handleReplyTicket(t.id)}
+                          className="px-4 py-2 text-xs font-semibold bg-[#5C1616] disabled:opacity-50 text-white rounded-lg cursor-pointer"
                         >
-                          {t.status}
-                        </span>
-                        {t.status !== 'closed' && (
-                          <button
-                            type="button"
-                            onClick={() => handleCloseTicket(t.id)}
-                            className="px-2 py-0.5 text-[11px] font-semibold border border-[#C5933A] text-[#5C1616] rounded hover:bg-[#F4ECE0] cursor-pointer"
-                          >
-                            {pickText(lang, 'ዝጋ', 'Mark Closed')}
-                          </button>
-                        )}
-                        {(user.role === 'admin' || user.role === 'super_admin') && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTicket(t.id)}
-                            className="p-1 text-[#5C1616] hover:bg-[#5C1616]/10 rounded cursor-pointer"
-                            aria-label="Delete duplicate ticket"
-                            title={pickText(lang, 'ጥያቄ ሰርዝ', 'Delete ticket')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                          {replyingTicketId === t.id
+                            ? pickText(lang, 'እየተላከ...', 'Sending...')
+                            : pickText(lang, 'ምላሽ ላክ', 'Send Reply')}
+                        </button>
                       </div>
                     </div>
-                    <p className="text-sm text-[#3D2314]">{t.message}</p>
-                    {t.adminReply && (
-                      <div className="p-3 rounded-lg bg-[#F4ECE0] text-xs text-[#6D4422]">
-                        Reply ({t.repliedBy}): {t.adminReply}
-                      </div>
-                    )}
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={replyDrafts[t.id] || ''}
-                        onChange={(e) => setReplyDrafts((p) => ({ ...p, [t.id]: e.target.value }))}
-                        placeholder="Write reply (delivered via Telegram if linked)..."
-                        className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#DFD2BA] bg-white"
-                      />
-                      <button
-                        type="button"
-                        disabled={replyingTicketId === t.id || !(replyDrafts[t.id] || '').trim()}
-                        onClick={() => handleReplyTicket(t.id)}
-                        className="px-4 py-2 text-xs font-semibold bg-[#5C1616] disabled:opacity-50 text-white rounded-lg cursor-pointer"
-                      >
-                        {replyingTicketId === t.id ? 'Sending...' : 'Send Reply'}
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -2846,7 +3127,7 @@ export function AdminPortal() {
                 className="lg:col-span-5 rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-5 space-y-4"
               >
                 <h3 className="font-semibold text-sm text-[#3D2314]">
-                  Send Telegram Announcement (Backend Proxy)
+                  {pickText(lang, 'የቴሌግራም ማስታወቂያ መላኪያ', 'Send Telegram Announcement (Backend Proxy)')}
                 </h3>
                 <select
                   value={broadcastTarget}
@@ -2871,29 +3152,78 @@ export function AdminPortal() {
                 <button
                   type="submit"
                   disabled={broadcastSending}
-                  className="w-full py-2.5 text-xs font-semibold bg-[#5C1616] text-white rounded-lg cursor-pointer"
+                  className="w-full py-2.5 text-xs font-semibold bg-[#5C1616] disabled:opacity-60 text-white rounded-lg cursor-pointer"
                 >
-                  {broadcastSending ? 'Sending...' : 'Send Broadcast'}
+                  {broadcastSending ? pickText(lang, 'እየተላከ...', 'Sending...') : pickText(lang, 'ማስታወቂያ ላክ', 'Send Broadcast')}
                 </button>
               </form>
 
               <div className="lg:col-span-7 space-y-3">
+                <div className="flex items-center justify-between text-xs text-[#6D4422] px-1">
+                  <span className="font-semibold">
+                    {pickText(lang, 'የተላኩ ማስታወቂያዎች', 'Sent Broadcast History')} ({broadcasts.length})
+                  </span>
+                </div>
                 {broadcasts.length === 0 ? (
                   <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-8 text-center text-xs text-[#6D4422]">
-                    No broadcasts sent yet.
+                    {pickText(lang, 'እስካሁን የተላከ ማስታወቂያ የለም።', 'No broadcasts sent yet.')}
                   </div>
                 ) : (
-                  broadcasts.map((b) => (
-                    <div key={b.id} className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-1.5 text-xs">
-                      <div className="flex justify-between font-mono-tabular text-[#6D4422]">
-                        <span>
-                          Target: {b.targetDepartment} · Sent {b.sentCount}/{b.recipientCount}
-                        </span>
-                        <span>{b.sentBy}</span>
+                  broadcasts.map((b) => {
+                    const isConfirming = confirmDeleteBroadcastId === b.id;
+                    const isDeleting = deletingBroadcastId === b.id;
+                    return (
+                      <div key={b.id} className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-4 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-[#6D4422]">
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-[#5C1616]">
+                              Target: {b.targetDepartment} · Sent {b.sentCount}/{b.recipientCount}
+                            </div>
+                            <div className="text-[11px] font-sans text-[#6D4422]">
+                              {b.sentBy}
+                              {b.createdAt ? ` · ${formatEthiopianDate(b.createdAt.slice(0, 10), lang)} · ${new Date(b.createdAt).toLocaleTimeString()}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 font-sans">
+                            {isConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => void handleDeleteBroadcast(b.id)}
+                                  className="px-2.5 py-1 text-[11px] font-semibold bg-red-600 text-white rounded-md hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {isDeleting
+                                    ? pickText(lang, 'እየተሰረዘ...', 'Deleting...')
+                                    : pickText(lang, 'አዎ፣ ሰርዝ', 'Confirm Delete')}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => setConfirmDeleteBroadcastId(null)}
+                                  className="px-2 py-1 text-[11px] font-semibold border border-[#DFD2BA] text-[#6D4422] bg-white rounded-md hover:bg-[#F4ECE0] cursor-pointer"
+                                >
+                                  {pickText(lang, 'ተው', 'Cancel')}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteBroadcastId(b.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-red-700 border border-red-200 bg-red-50 hover:bg-red-100 rounded-md cursor-pointer"
+                                aria-label="Delete broadcast"
+                                title={pickText(lang, 'ማስታወቂያ ሰርዝ', 'Delete broadcast')}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{pickText(lang, 'ሰርዝ', 'Delete')}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-sm text-[#3D2314] whitespace-pre-wrap break-words">{b.message}</p>
                       </div>
-                      <p className="text-sm text-[#3D2314]">{b.message}</p>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

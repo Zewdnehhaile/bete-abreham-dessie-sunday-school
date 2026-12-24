@@ -5,6 +5,7 @@ import {
   getDatastoreMode,
   getPublicSiteConfig,
   listAlumniMemories,
+  listGalleryItems,
 } from '../services/datastore.js';
 import {
   ensureTelegramBotRunning,
@@ -45,7 +46,7 @@ router.get('/public/stream', (req, res) => {
   res.write(`data: ${JSON.stringify({ topic: 'connected', timestamp: Date.now() })}\n\n`);
 
   const onUpdate = (payload: { topic: RealtimeTopic; timestamp: number }) => {
-    if (payload.topic === 'alumni' || payload.topic === 'config') {
+    if (payload.topic === 'alumni' || payload.topic === 'config' || payload.topic === 'gallery') {
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     }
   };
@@ -75,6 +76,15 @@ router.get('/public/alumni', async (_req, res) => {
     // Strip private contact handles from public wall responses
     const publicSafe = approved.map(({ contactHandle: _omitted, ...rest }) => rest);
     res.json({ memories: publicSafe });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.get('/public/gallery', async (_req, res) => {
+  try {
+    const items = await listGalleryItems();
+    res.json({ items });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

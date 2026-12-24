@@ -10,6 +10,7 @@ import {
   deriveAgeFromBirthDate,
   findMainDepartmentForDeptCode,
   findMainDepartmentMeta,
+  GalleryCategory,
   LEGACY_DEPARTMENTS,
   MainDepartmentCode,
   PublicSiteConfig,
@@ -24,12 +25,15 @@ import {
 import {
   createBroadcastLog,
   createChannelPost,
+  createGalleryItem,
   createLesson,
   createStudent,
   deleteAdminUser,
   deleteAlumniMemory,
   deleteAttendance,
+  deleteBroadcastLog,
   deleteChannelPost,
+  deleteGalleryItem,
   deleteLesson,
   deleteStudent,
   deleteSupportTicket,
@@ -47,6 +51,7 @@ import {
   listAttendance,
   listBroadcasts,
   listChannelPosts,
+  listGalleryItems,
   listLessons,
   listStudents,
   listSupportTickets,
@@ -150,7 +155,11 @@ router.get('/overview', requireStaff, async (req, res) => {
       pendingRegistrations: scopedStudents.filter((s) => s.status === 'pending').length,
       pendingEdits: scopedStudents.filter((s) => s.editStatus === 'pending').length,
       todayAttendanceCount: todayAttendance.length,
-      openTickets: tickets.filter((t) => t.status === 'open').length,
+      openTickets: tickets.filter(
+        (t) =>
+          t.status === 'open' &&
+          (user.role !== 'teacher' || canAccessDepartment(user, t.department) || t.department === 'GEN')
+      ).length,
       alumniTotal: alumni.length,
       alumniPending: alumni.filter((a) => a.status === 'pending').length,
       alumniApproved: alumni.filter((a) => a.status === 'approved').length,
@@ -722,7 +731,7 @@ router.get('/tickets', requireStaff, async (req, res) => {
     const tickets = await listSupportTickets();
     const scoped =
       req.authUser!.role === 'teacher'
-        ? tickets.filter((t) => canAccessDepartment(req.authUser!, t.department))
+        ? tickets.filter((t) => canAccessDepartment(req.authUser!, t.department) || t.department === 'GEN')
         : tickets;
     res.json({ tickets: scoped });
   } catch (err) {
@@ -738,7 +747,7 @@ router.post('/tickets/:id/reply', requireStaff, async (req, res) => {
       res.status(404).json({ error: 'Ticket not found.' });
       return;
     }
-    if (!canAccessDepartment(req.authUser!, target.department)) {
+    if (!canAccessDepartment(req.authUser!, target.department) && target.department !== 'GEN') {
       res.status(403).json({ error: 'Department access denied.' });
       return;
     }
@@ -777,7 +786,7 @@ router.patch('/tickets/:id', requireStaff, async (req, res) => {
       res.status(404).json({ error: 'Ticket not found.' });
       return;
     }
-    if (!canAccessDepartment(req.authUser!, target.department)) {
+    if (!canAccessDepartment(req.authUser!, target.department) && target.department !== 'GEN') {
       res.status(403).json({ error: 'Department access denied.' });
       return;
     }
@@ -801,7 +810,7 @@ router.post('/tickets/:id/close', requireStaff, async (req, res) => {
       res.status(404).json({ error: 'Ticket not found.' });
       return;
     }
-    if (!canAccessDepartment(req.authUser!, target.department)) {
+    if (!canAccessDepartment(req.authUser!, target.department) && target.department !== 'GEN') {
       res.status(403).json({ error: 'Department access denied.' });
       return;
     }
@@ -830,6 +839,19 @@ router.get('/broadcasts', requireAdminOrSuper, async (_req, res) => {
   try {
     const broadcasts = await listBroadcasts();
     res.json({ broadcasts });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/broadcasts/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const deleted = await deleteBroadcastLog(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Broadcast not found.' });
+      return;
+    }
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -1374,5 +1396,69 @@ router.post('/channel/test', requireSuperAdmin, async (_req, res) => {
   }
 });
 
-export default router;
+// ---------- Official Parish Photo Gallery ----------
+const VALID_GALLERY_CATEGORIES: GalleryCategory[] = [
+  'heritage',
+  'liturgy',
+  'education',
+  'fellowship',
+  'events',
+];
 
+router.get('/gallery', requireAdminOrSuper, async (_req, res) => {
+  try {
+    const items = await listGalleryItems();
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post('/gallery', requireAdminOrSuper, async (req, res) => {
+  try {
+    const { titleAm, titleEn, captionAm, captionEn, category, imageDataUrl, dateLabel } = req.body || {};
+    const safeTitleAm = typeof titleAm === 'string' ? titleAm.trim() : '';
+    const safeTitleEn = typeof titleEn === 'string' ? titleEn.trim() : '';
+    if (!safeTitleAm && !safeTitleEn) {
+      res.status(400).json({ error: 'Please provide a title in Amharic or English.' });
+      return;
+    }
+    const check = validatePhotoDataUrl(imageDataUrl);
+    if (!check.valid || !check.value) {
+      res.status(400).json({ error: check.reason || 'Please upload a valid JPG, PNG, or WebP photo.' });
+      return;
+    }
+    const safeCategory: GalleryCategory = VALID_GALLERY_CATEGORIES.includes(category)
+      ? category
+      : 'events';
+
+    const item = await createGalleryItem({
+      titleAm: safeTitleAm || safeTitleEn,
+      titleEn: safeTitleEn || safeTitleAm,
+      captionAm: typeof captionAm === 'string' ? captionAm.trim().slice(0, 400) : undefined,
+      captionEn: typeof captionEn === 'string' ? captionEn.trim().slice(0, 400) : undefined,
+      category: safeCategory,
+      imageDataUrl: check.value,
+      dateLabel: typeof dateLabel === 'string' ? dateLabel.trim().slice(0, 40) : undefined,
+      uploadedBy: req.authUser!.fullName || req.authUser!.username,
+    });
+    res.status(201).json({ item });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.delete('/gallery/:id', requireAdminOrSuper, async (req, res) => {
+  try {
+    const ok = await deleteGalleryItem(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Gallery photo not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+export default router;

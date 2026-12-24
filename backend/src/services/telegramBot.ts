@@ -109,9 +109,15 @@ type MenuActionKey = keyof typeof MENU_LABELS;
 
 function matchMenuAction(text: string): MenuActionKey | null {
   const normalized = text.trim();
+  const stripped = normalized.replace(/^[^\p{L}\p{N}]+/u, '').trim().toLowerCase();
   for (const key of Object.keys(MENU_LABELS) as MenuActionKey[]) {
     const pair = MENU_LABELS[key];
     if (normalized === pair.am || normalized === pair.en) {
+      return key;
+    }
+    const amStripped = pair.am.replace(/^[^\p{L}\p{N}]+/u, '').trim().toLowerCase();
+    const enStripped = pair.en.replace(/^[^\p{L}\p{N}]+/u, '').trim().toLowerCase();
+    if (stripped && (stripped === amStripped || stripped === enStripped)) {
       return key;
     }
   }
@@ -1317,6 +1323,10 @@ export function startTelegramBot(): void {
       await handleMenuAction('PORTAL_CODE', chatId, telegramId, query.from.username || '', session);
       return;
     }
+    if (data === 'menu:leave') {
+      await handleMenuAction('LEAVE', chatId, telegramId, query.from.username || '', session);
+      return;
+    }
     if (data === 'menu:support') {
       await handleMenuAction('SUPPORT', chatId, telegramId, query.from.username || '', session);
       return;
@@ -2268,8 +2278,34 @@ export function startTelegramBot(): void {
 
     // Active Support / Leave Desk Flow
     if (session.flow === 'support') {
-      if (text.length < 3) return;
-      const dupCheck = await findRecentDuplicateTicket(telegramId, text);
+      const caption = (msg.caption || '').trim();
+      const hasAttachment = Boolean(msg.photo?.length || msg.document);
+      const attachmentNote = msg.document
+        ? `[Document attached: ${msg.document.file_name || 'file'}]`
+        : msg.photo?.length
+        ? '[Photo attached]'
+        : '';
+      const rawMessage = (text || caption).trim();
+      const finalMessage = rawMessage
+        ? attachmentNote
+          ? `${rawMessage}\n${attachmentNote}`
+          : rawMessage
+        : attachmentNote;
+
+      if (!finalMessage || (!hasAttachment && rawMessage.length < 2)) {
+        await bot.api.sendMessage({
+          chat_id: chatId,
+          text: t(
+            session.lang,
+            'እባክዎ የሚቀሩበትን ቀንና ምክንያት ወይም ጥያቄዎን በጽሑፍ ይላኩ።',
+            'Please write a short message with the date(s) and reason (or your question) so the office can review it.'
+          ),
+          reply_markup: cancelOnlyReplyMarkup(session.lang),
+        });
+        return;
+      }
+
+      const dupCheck = await findRecentDuplicateTicket(telegramId, finalMessage);
       if (dupCheck.duplicate || dupCheck.cooldownActive) {
         await resetSessionToIdle(session);
         await bot.api.sendMessage({
@@ -2291,7 +2327,9 @@ export function startTelegramBot(): void {
       const matches = await resolveVerifiedStudents(telegramId);
       const student = matches[0];
       const requestedType =
-        session.data.supportType === 'leave' || text.toLowerCase().includes('leave') || text.includes('ፈቃድ')
+        session.data.supportType === 'leave' ||
+        finalMessage.toLowerCase().includes('leave') ||
+        finalMessage.includes('ፈቃድ')
           ? 'leave'
           : 'inquiry';
       await createSupportTicket({
@@ -2300,7 +2338,7 @@ export function startTelegramBot(): void {
         telegramId,
         department: student?.department || 'GEN',
         type: requestedType,
-        message: text,
+        message: finalMessage,
       });
       await resetSessionToIdle(session);
       await bot.api.sendMessage({

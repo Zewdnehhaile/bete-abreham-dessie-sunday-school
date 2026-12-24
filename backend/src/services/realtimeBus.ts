@@ -9,6 +9,7 @@ export type RealtimeTopic =
   | 'tickets'
   | 'broadcasts'
   | 'channel_posts'
+  | 'gallery'
   | 'users';
 
 class RealtimeBus extends EventEmitter {

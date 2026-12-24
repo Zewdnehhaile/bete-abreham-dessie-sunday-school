@@ -7,6 +7,8 @@ import {
   ChannelIntegrationAdminView,
   DepartmentCode,
   DEPARTMENTS,
+  GalleryCategory,
+  GalleryItem,
   Language,
   PublicSiteConfig,
 } from '../../shared/types';
@@ -64,6 +66,18 @@ export function AdminSettingsTabs({
   const [testingChannel, setTestingChannel] = useState(false);
   const [channelNotice, setChannelNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Official Parish Photo Gallery Manager
+  const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
+  const [galleryTitleAm, setGalleryTitleAm] = useState('');
+  const [galleryTitleEn, setGalleryTitleEn] = useState('');
+  const [galleryCaptionEn, setGalleryCaptionEn] = useState('');
+  const [galleryDateLabel, setGalleryDateLabel] = useState('');
+  const [galleryCategory, setGalleryCategory] = useState<GalleryCategory>('events');
+  const [galleryImageDataUrl, setGalleryImageDataUrl] = useState('');
+  const [gallerySaving, setGallerySaving] = useState(false);
+  const [galleryDeletingId, setGalleryDeletingId] = useState<string | null>(null);
+  const [galleryNotice, setGalleryNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
   useEffect(() => {
     let active = true;
     apiFetch<ChannelIntegrationAdminView>('/api/admin/channel/config')
@@ -75,10 +89,63 @@ export function AdminSettingsTabs({
       .catch(() => {
         // Ignore initial load error; notice displays on save/test
       });
+    apiFetch<{ items: GalleryItem[] }>('/api/admin/gallery')
+      .then((res) => {
+        if (active) setGalleryItems(res.items || []);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
   }, []);
+
+  const handleUploadGalleryItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!galleryImageDataUrl) {
+      setGalleryNotice({ ok: false, text: pickText(lang, 'እባክዎ መጀመሪያ ፎቶ ይምረጡ።', 'Please choose a photo first.') });
+      return;
+    }
+    setGallerySaving(true);
+    setGalleryNotice(null);
+    try {
+      const res = await apiFetch<{ item: GalleryItem }>('/api/admin/gallery', {
+        method: 'POST',
+        body: JSON.stringify({
+          titleAm: galleryTitleAm.trim(),
+          titleEn: galleryTitleEn.trim(),
+          captionEn: galleryCaptionEn.trim(),
+          dateLabel: galleryDateLabel.trim(),
+          category: galleryCategory,
+          imageDataUrl: galleryImageDataUrl,
+        }),
+      });
+      setGalleryItems((prev) => [res.item, ...prev]);
+      setGalleryTitleAm('');
+      setGalleryTitleEn('');
+      setGalleryCaptionEn('');
+      setGalleryDateLabel('');
+      setGalleryImageDataUrl('');
+      setGalleryNotice({ ok: true, text: pickText(lang, 'ፎቶው ወደ ጋለሪ ተጨምሯል።', 'Photo added to public Gallery.') });
+    } catch (err) {
+      setGalleryNotice({ ok: false, text: (err as Error).message });
+    } finally {
+      setGallerySaving(false);
+    }
+  };
+
+  const handleDeleteGalleryItem = async (id: string) => {
+    setGalleryDeletingId(id);
+    setGalleryNotice(null);
+    try {
+      await apiFetch(`/api/admin/gallery/${id}`, { method: 'DELETE' });
+      setGalleryItems((prev) => prev.filter((item) => item.id !== id));
+      setGalleryNotice({ ok: true, text: pickText(lang, 'ፎቶው ከጋለሪ ተሰርዟል።', 'Photo removed from Gallery.') });
+    } catch (err) {
+      setGalleryNotice({ ok: false, text: (err as Error).message });
+    } finally {
+      setGalleryDeletingId(null);
+    }
+  };
 
   const handleSaveChannelConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1023,6 +1090,147 @@ export function AdminSettingsTabs({
             )}
           </div>
         </form>
+      </div>
+
+      {/* Official Parish Photo Gallery Manager */}
+      <div className="rounded-xl border border-[#DFD2BA] bg-[#FAF6EE] p-6 space-y-5">
+        <div className="border-b border-[#DFD2BA] pb-3">
+          <h3 className="font-editorial text-xl font-bold text-[#3D2314]">
+            {pickText(lang, 'የድረ-ገጽ ፎቶ ጋለሪ አስተዳደር', 'Public Website Photo Gallery')}
+          </h3>
+          <p className="text-xs text-[#6D4422]">
+            {pickText(
+              lang,
+              'እዚህ የሚጫኑ ፎቶዎች በዋናው ድረ-ገጽ «ጋለሪ» ክፍል ላይ ወዲያውኑ ይታያሉ።',
+              'Photos uploaded here appear immediately inside the public Gallery tab.'
+            )}
+          </p>
+        </div>
+
+        <form onSubmit={handleUploadGalleryItem} className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <input
+            type="text"
+            value={galleryTitleAm}
+            onChange={(e) => setGalleryTitleAm(e.target.value)}
+            placeholder={pickText(lang, 'ርዕስ (አማርኛ) *', 'Title (Amharic)')}
+            className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <input
+            type="text"
+            value={galleryTitleEn}
+            onChange={(e) => setGalleryTitleEn(e.target.value)}
+            placeholder={pickText(lang, 'ርዕስ (English)', 'Title (English)')}
+            className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <select
+            value={galleryCategory}
+            onChange={(e) => setGalleryCategory(e.target.value as GalleryCategory)}
+            className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+          >
+            <option value="heritage">{pickText(lang, 'ካቴድራልና ቅርስ', 'Cathedral & Heritage')}</option>
+            <option value="liturgy">{pickText(lang, 'ቅዳሴና መዝሙር', 'Liturgy & Choir')}</option>
+            <option value="education">{pickText(lang, 'ትምህርትና ወጣቶች', 'Youth & Education')}</option>
+            <option value="fellowship">{pickText(lang, 'ማኅበረሰብና ጉባኤ', 'Fellowship & Community')}</option>
+            <option value="events">{pickText(lang, 'በዓላትና መርሐ ግብር', 'Feasts & Events')}</option>
+          </select>
+          <input
+            type="text"
+            value={galleryDateLabel}
+            onChange={(e) => setGalleryDateLabel(e.target.value)}
+            placeholder={pickText(lang, 'ቀን / ዓመተ ምሕረት (ለምሳሌ፡ 2019 ዓ.ም)', 'Date or Year (e.g. 2019 E.C.)')}
+            className="px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <input
+            type="text"
+            value={galleryCaptionEn}
+            onChange={(e) => setGalleryCaptionEn(e.target.value)}
+            placeholder={pickText(lang, 'አጭር መግለጫ (አማራጭ)', 'Short caption (optional)')}
+            className="md:col-span-2 px-3 py-2 rounded-lg border border-[#DFD2BA] bg-white"
+          />
+          <div className="md:col-span-2 flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[#C5933A] bg-white text-[#5C1616] font-semibold cursor-pointer hover:bg-[#F4ECE0]">
+              <ImagePlus className="w-4 h-4" />
+              <span>{galleryImageDataUrl ? pickText(lang, 'ፎቶ ተመርጧል — ቀይር', 'Photo selected — change') : pickText(lang, 'ፎቶ ይምረጡ (≤ 5 MB)', 'Choose Photo (≤ 5 MB)')}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={async (ev) => {
+                  const f = ev.target.files?.[0];
+                  if (!f) return;
+                  try {
+                    const dataUrl = await compressImageFileToDataUrl(f, 1280);
+                    setGalleryImageDataUrl(dataUrl);
+                    setGalleryNotice(null);
+                  } catch (err) {
+                    setGalleryNotice({ ok: false, text: (err as Error).message });
+                  }
+                }}
+                className="hidden"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={gallerySaving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {gallerySaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{pickText(lang, 'ወደ ጋለሪ ጨምር', 'Add to Gallery')}</span>
+            </button>
+          </div>
+          {galleryImageDataUrl && (
+            <div className="md:col-span-2">
+              <img
+                src={galleryImageDataUrl}
+                alt="New gallery preview"
+                className="h-32 w-48 object-cover rounded-lg border border-[#C5933A]"
+              />
+            </div>
+          )}
+        </form>
+
+        {galleryNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs ${
+              galleryNotice.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-red-50 border-red-300 text-red-800'
+            }`}
+          >
+            {galleryNotice.text}
+          </div>
+        )}
+
+        {galleryItems.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
+            {galleryItems.map((item) => (
+              <div key={item.id} className="rounded-lg border border-[#DFD2BA] bg-white overflow-hidden flex flex-col">
+                <img
+                  src={item.imageDataUrl}
+                  alt={item.titleEn || item.titleAm}
+                  className="w-full h-36 object-cover"
+                />
+                <div className="p-3 flex-1 flex flex-col justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-semibold text-[#3D2314] truncate">{pickText(lang, item.titleAm, item.titleEn)}</div>
+                    <div className="text-[11px] text-[#6D4422]">
+                      {item.category}
+                      {item.dateLabel ? ` · ${item.dateLabel}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={galleryDeletingId === item.id}
+                    onClick={() => void handleDeleteGalleryItem(item.id)}
+                    className="self-start inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 border border-red-200 bg-red-50 rounded hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{galleryDeletingId === item.id ? '...' : pickText(lang, 'ሰርዝ', 'Delete')}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {inspectedAlumni && inspectedAlumni.photoDataUrl && (
