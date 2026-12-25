@@ -16,6 +16,7 @@ import {
   ImagePlus,
   LayoutDashboard,
   LogOut,
+  Menu,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -125,6 +126,7 @@ export function AdminPortal() {
   // Workspace data
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [overview, setOverview] = useState<OverviewStats | null>(null);
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -1534,10 +1536,123 @@ export function AdminPortal() {
         </div>
       </aside>
 
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label={pickText(lang, 'የአስተዳደር ምናሌ', 'Admin navigation menu')}
+        >
+          <div
+            className="fixed inset-0 bg-[#1D0F08]/55 backdrop-blur-[1px]"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[84vw] h-full bg-[#F4ECE0] border-r border-[#C5933A]/50 shadow-2xl flex flex-col">
+            <div className="p-4 border-b border-[#DFD2BA] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src="/assets/aistudio/photo_2026-05-09_23-23-41__2__5d571d60.jpg"
+                  alt="Crest"
+                  referrerPolicy="no-referrer"
+                  className="w-9 h-9 rounded-full border border-[#C5933A] object-cover shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="font-editorial font-bold text-sm text-[#5C1616] truncate">ቤተ አብርሃም አስተዳደር</div>
+                  <div className="text-[11px] text-[#6D4422] truncate">
+                    {user.fullName} · {user.role}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="p-1.5 rounded-lg text-[#5C1616] hover:bg-[#FAF6EE] cursor-pointer shrink-0"
+                aria-label={pickText(lang, 'ምናሌ ዝጋ', 'Close menu')}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="p-3 flex flex-col gap-4 overflow-y-auto flex-1">
+              {navGroups.map((grp) => {
+                const items = visibleNavItems.filter((i) => i.group === grp.key);
+                if (items.length === 0) return null;
+                return (
+                  <div key={grp.key} className="space-y-1">
+                    <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#6D4422]/80">
+                      {pickText(lang, grp.labelAm, grp.labelEn)}
+                    </div>
+                    {items.map((item) => {
+                      const badgeCount = getTabBadgeCount(item.id);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveTab(item.id);
+                            setShowBellMenu(false);
+                            setMobileNavOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                            activeTab === item.id
+                              ? 'bg-[#5C1616] text-[#FAF6EE]'
+                              : 'text-[#6D4422] hover:bg-[#FAF6EE] hover:text-[#3D2314]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            {item.icon}
+                            <span className="truncate">{pickText(lang, item.labelAm, item.labelEn)}</span>
+                          </span>
+                          {badgeCount > 0 && (
+                            <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-red-600 text-white shrink-0">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </nav>
+
+            <div className="p-3 border-t border-[#DFD2BA] flex items-center justify-between gap-2 bg-[#FAF6EE]/60">
+              <button
+                type="button"
+                onClick={() => setLang((l) => (l === 'am' ? 'en' : 'am'))}
+                className="px-3 py-2 text-xs font-semibold border border-[#C5933A] rounded-lg text-[#5C1616] bg-[#FAF6EE] cursor-pointer"
+              >
+                {lang === 'am' ? 'English (EN)' : 'አማርኛ'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  void handleLogout();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#5C1616] hover:bg-[#FAF6EE] rounded-lg cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{pickText(lang, 'ውጣ', 'Logout')}</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 border-b border-[#DFD2BA] bg-[#FAF6EE]/95 backdrop-blur-sm flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 h-14 px-3 sm:px-4 lg:px-6 border-b border-[#DFD2BA] bg-[#FAF6EE]/95 backdrop-blur-sm flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#C5933A]/70 bg-[#F4ECE0] text-[#5C1616] hover:bg-[#EBE0CE] cursor-pointer shrink-0"
+              aria-label={pickText(lang, 'ምናሌ ክፈት', 'Open menu')}
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
@@ -1551,9 +1666,9 @@ export function AdminPortal() {
               src="/assets/aistudio/photo_2026-05-09_23-23-41__2__5d571d60.jpg"
               alt="Crest"
               referrerPolicy="no-referrer"
-              className="w-7 h-7 rounded-full border border-[#C5933A] object-cover shrink-0 lg:hidden"
+              className="w-7 h-7 rounded-full border border-[#C5933A] object-cover shrink-0 hidden sm:block lg:hidden"
             />
-            <div className="text-xs text-[#6D4422] font-medium truncate">
+            <div className="text-sm sm:text-xs text-[#6D4422] font-medium truncate min-w-0">
               <span className="hidden sm:inline">Management Suite / </span>
               <span className="font-semibold text-[#5C1616]">
                 {pickText(
@@ -1686,38 +1801,25 @@ export function AdminPortal() {
             <button
               type="button"
               onClick={() => void loadWorkspaceData(user)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] hover:bg-[#F2EADB] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:px-3 sm:py-1.5 text-xs font-semibold text-[#5C1616] border border-[#C5933A] hover:bg-[#F2EADB] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
               title={pickText(lang, 'አሁን አዘምን', 'Refresh Now')}
+              aria-label={pickText(lang, 'አሁን አዘምን', 'Refresh Now')}
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               <span className="hidden sm:inline">{pickText(lang, 'አዘምን', 'Sync')}</span>
             </button>
             {(user.role === 'admin' || user.role === 'super_admin') && (
               <button
                 type="button"
                 onClick={openEnrollModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:px-3.5 sm:py-1.5 text-xs font-semibold text-[#FAF6EE] bg-[#5C1616] hover:bg-[#430E0E] rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                title={pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}
+                aria-label={pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}</span>
+                <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{pickText(lang, 'አዲስ ተማሪ መዝግብ', 'Enroll Student')}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setLang((l) => (l === 'am' ? 'en' : 'am'))}
-              className="lg:hidden px-2.5 py-1.5 text-xs font-semibold border border-[#C5933A] rounded-lg text-[#5C1616] cursor-pointer"
-            >
-              {lang === 'am' ? 'EN' : 'አማ'}
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#DFD2BA] text-[#5C1616] hover:bg-[#F2EADB] cursor-pointer"
-              title={pickText(lang, 'ውጣ', 'Logout')}
-              aria-label="Logout"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
           </div>
         </header>
 
